@@ -6,7 +6,8 @@
 #
 # Options:
 #   --engine whisper.cpp|voxtype     default: voxtype if installed (uses your Voxtype settings), else whisper.cpp
-#   --model NAME                     whisper.cpp model: large-v3-turbo-q5_0 (default), base.en, large-v3-turbo
+#   --model NAME                     whisper.cpp model: large-v3-turbo, small.en, small, base.en
+#                                    (default: picked for this hardware; servers without a GPU get small.en)
 #   --port N                         default 8767
 #   --yes                            don't ask before installing whisper.cpp or downloading a model
 #   --force                          replace a service file that was edited by hand (a .bak copy is kept)
@@ -20,6 +21,9 @@ WHISPER_TAG=v1.9.6
 OS=${PRIVATE_FLOW_OS:-$(uname -s)}
 SYSTEMCTL=${PRIVATE_FLOW_SYSTEMCTL:-systemctl}
 LAUNCHCTL=${PRIVATE_FLOW_LAUNCHCTL:-launchctl}
+LOGINCTL=${PRIVATE_FLOW_LOGINCTL:-loginctl}
+ARCH=${PRIVATE_FLOW_ARCH:-$(uname -m)}
+CPUS=${PRIVATE_FLOW_CPUS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
 BREW=${PRIVATE_FLOW_BREW:-brew}
 
 while [ $# -gt 0 ]; do
@@ -116,24 +120,37 @@ case "$ENGINE" in
       fi
     fi
     ok "whisper.cpp: $WHISPER_CLI"
-    # Model
+    # Model: recommend from hardware (CPU-only inference of large models is too slow for dictation)
+    HAS_GPU=0
+    if [ "${PRIVATE_FLOW_GPU:-}" = 1 ]; then HAS_GPU=1
+    elif [ "$OS" = Darwin ] && [ "$ARCH" = arm64 ]; then HAS_GPU=1
+    elif [ "$OS" = Linux ] && command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1 && command -v nvcc >/dev/null; then HAS_GPU=1
+    fi
+    if [ "$HAS_GPU" = 1 ]; then RECOMMENDED=large-v3-turbo; WHY="GPU acceleration available"
+    elif [ "$CPUS" -ge 4 ]; then RECOMMENDED=small.en; WHY="no GPU, $CPUS CPU cores"
+    else RECOMMENDED=base.en; WHY="no GPU, only $CPUS CPU core(s)"
+    fi
     MODEL_PATH=""
     if [ -z "$MODEL_KEY" ]; then
-      for f in ggml-large-v3-turbo-q5_0.bin ggml-base.en.bin ggml-large-v3-turbo.bin; do [ -f "$DATA/models/$f" ] && MODEL_PATH="$DATA/models/$f" && break; done
+      for f in ggml-large-v3-turbo.bin ggml-small.en.bin ggml-small.bin ggml-base.en.bin; do [ -f "$DATA/models/$f" ] && MODEL_PATH="$DATA/models/$f" && break; done
     fi
     if [ -z "$MODEL_PATH" ]; then
       if [ -z "$MODEL_KEY" ]; then
-        MODEL_KEY=large-v3-turbo-q5_0
+        MODEL_KEY=$RECOMMENDED
         if [ "$YES" != 1 ] && [ -t 0 ]; then
-          say "Choose a speech model:"
-          say "  1) large-v3-turbo-q5_0  accurate, multilingual, 550 MB  (recommended)"
-          say "  2) base.en              fast, English only, 150 MB  (older computers)"
-          say "  3) large-v3-turbo       full precision, 1.6 GB"
-          printf '  Model [1]: '; read -r pick
-          case "$pick" in 2) MODEL_KEY=base.en ;; 3) MODEL_KEY=large-v3-turbo ;; esac
+          say "Choose a speech model (recommended for this computer: $RECOMMENDED; $WHY):"
+          say "  1) large-v3-turbo  most accurate, multilingual, 1.6 GB  (needs a GPU or Apple Silicon)"
+          say "  2) small.en        good accuracy, English, 490 MB      (CPU-only servers, 4+ cores)"
+          say "  3) small           like small.en, multilingual, 490 MB"
+          say "  4) base.en         fastest, English, 150 MB            (1-2 core servers)"
+          printf '  Model [%s]: ' "$RECOMMENDED"; read -r pick
+          case "$pick" in 1) MODEL_KEY=large-v3-turbo ;; 2) MODEL_KEY=small.en ;; 3) MODEL_KEY=small ;; 4) MODEL_KEY=base.en ;; esac
+        else
+          say "Model: $RECOMMENDED ($WHY). Use --model to choose another."
         fi
       fi
-      case "$MODEL_KEY" in large-v3-turbo-q5_0|base.en|large-v3-turbo) ;; *) fail "Unknown model: $MODEL_KEY" ;; esac
+      case "$MODEL_KEY" in large-v3-turbo|small.en|small|base.en) ;; *) fail "Unknown model: $MODEL_KEY (large-v3-turbo, small.en, small, base.en)" ;; esac
+      if [ "$HAS_GPU" = 0 ] && [ "$MODEL_KEY" = large-v3-turbo ]; then say "Warning: without a GPU, large-v3-turbo takes several seconds per dictation."; fi
       if [ "$DRY" = 1 ]; then say "would download and verify model $MODEL_KEY"; MODEL_PATH="$DATA/models/ggml-$MODEL_KEY.bin"; else
         say "Downloading $MODEL_KEY (verified with SHA-256; safe to interrupt and re-run)…"
         MODEL_PATH=$(XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}" "$PYTHON" "$SERVER" model download "$MODEL_KEY") || fail "Model download failed. Re-run to resume."
@@ -159,7 +176,8 @@ ARGS=("$PYTHON" "$SERVER" --bind "$IP" --port "$PORT" "${ENGINE_ARGS[@]}")
 # Refuse to clobber a hand-edited service file unless --force.
 install_file() {  # install_file path content
   local path=$1 body=$2
-  if [ -f "$path" ] && [ "$(cat "$path")" != "$body" ] && [ "$FORCE" != 1 ]; then
+  if [ -f "$path" ] && cmp -s "$path" <(printf '%s' "$body"); then return; fi  # unchanged: nothing to do
+  if [ -f "$path" ] && [ "$FORCE" != 1 ]; then
     say "An existing service file differs from what this installer would write:"
     diff -u "$path" <(printf '%s' "$body") | sed 's/^/    /' || true
     fail "Left it unchanged. Re-run with --force to replace it (a .bak copy is kept)."
@@ -216,6 +234,14 @@ RestartSec=5
 WantedBy=default.target
 "
   install_file "$UNIT" "$BODY"
+  # Without lingering, systemd stops user services when the last session ends,
+  # e.g. as soon as you disconnect SSH from a server. Keep the bridge running.
+  if [ "$($LOGINCTL show-user "$(id -un)" -p Linger --value 2>/dev/null || true)" != yes ]; then
+    if [ "$DRY" = 1 ]; then say "would run: $LOGINCTL enable-linger $(id -un)"
+    elif "$LOGINCTL" enable-linger "$(id -un)" 2>/dev/null; then ok "Bridge keeps running after you log out (loginctl enable-linger)"
+    else say "Warning: couldn't enable lingering, so the bridge stops when you log out. Run: sudo loginctl enable-linger $(id -un)"
+    fi
+  fi
   run "$SYSTEMCTL" --user daemon-reload
   run "$SYSTEMCTL" --user enable private-flow-bridge.service
   run "$SYSTEMCTL" --user restart private-flow-bridge.service

@@ -32,9 +32,9 @@ class WhisperDiscoveryTests(unittest.TestCase):
         (self.models/'ggml-base.en.bin').write_bytes(b'x')
         engine = WhisperCppEngine(binary=str(self.cli))
         self.assertEqual((engine.model.name, engine.language), ('ggml-base.en.bin', 'en'))
-        (self.models/'ggml-large-v3-turbo-q5_0.bin').write_bytes(b'x')
+        (self.models/'ggml-large-v3-turbo.bin').write_bytes(b'x')
         engine = WhisperCppEngine(binary=str(self.cli))
-        self.assertEqual((engine.model.name, engine.language), ('ggml-large-v3-turbo-q5_0.bin', 'auto'))
+        self.assertEqual((engine.model.name, engine.language), ('ggml-large-v3-turbo.bin', 'auto'))
         self.assertEqual(WhisperCppEngine(binary=str(self.cli), language='de').language, 'de')
     def test_clear_errors(self):
         with self.assertRaisesRegex(EngineError, 'No Whisper model'):

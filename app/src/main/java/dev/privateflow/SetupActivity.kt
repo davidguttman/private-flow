@@ -133,8 +133,8 @@ class SetupActivity : Activity() {
     private fun welcome() = with(ui) {
         content.addView(BubbleGlyph(this@SetupActivity), lp(dp(64), dp(64), top = 40))
         content.addView(headline("Dictate anywhere.\nTranscribed at home."), lp(top = 32))
-        content.addView(body("Private Flow sends your voice to your own computer to be transcribed, never to the cloud. Your keyboard stays the same; a small bubble appears beside text fields."), lp(top = 16))
-        content.addView(body("You'll need a computer running the Private Flow bridge, and Tailscale on both devices. Setup takes about two minutes."), lp(top = 12))
+        content.addView(body("Private Flow sends your voice to your own computer to be transcribed, never to someone else's cloud service. Your keyboard stays the same; a small bubble appears beside text fields."), lp(top = 16))
+        content.addView(body("You'll need a computer or server you control running the Private Flow bridge, and Tailscale on both devices. Setup takes about two minutes."), lp(top = 12))
         bottom(
             pill("Get started") { go(if (paired) STEP_PERMISSIONS.takeIf { !allPermissions() } ?: STEP_DONE else STEP_COMPUTER) },
             pill("How to set up your computer", "quiet") { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SETUP_GUIDE))) },

@@ -39,7 +39,7 @@ The sideloadable APK is at `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Set up your computer
 
-Private Flow transcribes on a computer you own: a Mac (Apple Silicon recommended) or a Linux machine. You need:
+Private Flow transcribes on a computer you control: a Mac (Apple Silicon recommended), a Linux desktop, or a Linux server/VPS (see [Running on a VPS](#running-on-a-vps)). You need:
 
 - **Tailscale** signed in on both the computer and the phone, on the same tailnet (<https://tailscale.com/download>).
 - **Python 3.9+**. macOS already has it once the Command Line Tools are installed (`xcode-select --install`).
@@ -55,11 +55,23 @@ The installer:
 
 1. Checks Python and Tailscale.
 2. Installs **whisper.cpp** if needed: `brew install whisper.cpp` on macOS (GPU via Metal), or a pinned source build on Linux (needs git, cmake and a C++ compiler; CUDA is enabled automatically when `nvcc` is present). An existing working `whisper-cli` is reused, and broken ones are skipped.
-3. Downloads a Whisper model into `~/.local/share/private-flow/models`, verifies its SHA-256 and can resume an interrupted download. Choose `large-v3-turbo-q5_0` (default: accurate, multilingual, 550 MB), `base.en` (fast, English only, 150 MB) or `large-v3-turbo` (1.6 GB).
-4. Installs a `private-flow` command in `~/.local/bin` and a background service bound only to the computer's Tailscale address: launchd on macOS (logs in `~/Library/Logs/private-flow-bridge.log`), a systemd user service on Linux.
+3. Downloads a Whisper model into `~/.local/share/private-flow/models`, verifies its SHA-256 and can resume an interrupted download. It recommends one for the hardware: `large-v3-turbo` (most accurate, multilingual, 1.6 GB) with Apple Silicon or an NVIDIA GPU; `small.en` (490 MB) on CPU-only machines with 4+ cores; `base.en` (150 MB) on 1–2 cores. `small` is the multilingual version of `small.en`.
+4. Installs a `private-flow` command in `~/.local/bin` and a background service bound only to the computer's Tailscale address: launchd on macOS (logs in `~/Library/Logs/private-flow-bridge.log`), a systemd user service on Linux. On Linux it enables lingering (`loginctl enable-linger`) so the service keeps running after you log out or disconnect SSH; if that isn't permitted it prints the `sudo` command to run.
 5. Shows a pairing QR code.
 
 Options: `--dry-run` prints the plan without changing anything; `--model NAME`; `--port N` (default 8767); `--yes` skips confirmation prompts. If a hand-edited service file already exists, it is left untouched unless you pass `--force` (a `.bak` copy is kept). `private-flow model list` / `private-flow model download NAME` manage models later; re-run the installer with `--model NAME --force` to switch.
+
+### Running on a VPS
+
+A small Linux server works and is always on, unlike a laptop that sleeps. It has no GPU, though, so model choice matters. Measured with whisper.cpp on a 3.4-second sentence, limited to 2 and 4 cores of a fast desktop CPU (VPS cores are usually slower, so expect longer times):
+
+- `base.en`: about 0.7 s on 2 or 4 cores
+- `small.en`: 2.1 s on 2 cores, 1.2 s on 4
+- `large-v3-turbo`: 10.8 s on 2 cores, 5.8 s on 4. Too slow for dictation without a GPU
+
+Whisper processes audio in 30-second windows, so short dictations cost about the same as longer ones. For a 4-core VPS, `small.en` is the sweet spot. The setup is the same as anywhere else: install Tailscale on the server and sign in, clone this repository, run `./bridge/install.sh` (it builds whisper.cpp and picks the model), then scan the QR code from the SSH session. Keep the bridge behind Tailscale; don't expose it to the public internet.
+
+The quantized `large-v3-turbo-q5_0` model is deliberately not offered: on CPU it was slower than full precision (10 s vs 5.8 s on 4 cores).
 
 **Already use Voxtype?** If `voxtype` is installed, the installer uses it by default so phone dictation matches your desktop settings (model, replacements, post-processing). Pass `--engine whisper.cpp` to use whisper.cpp instead.
 
@@ -79,12 +91,12 @@ Android may require **Allow restricted settings** from the app-info menu before 
 Requires Python 3.9+ (3.11+ for the Voxtype engine) and no Python packages. QR codes use the vendored, MIT-licensed `bridge/qrcodegen.py`.
 
 ```
-python3 bridge/server.py --bind YOUR_TAILSCALE_IP --engine whisper.cpp --model ~/.local/share/private-flow/models/ggml-large-v3-turbo-q5_0.bin
+python3 bridge/server.py --bind YOUR_TAILSCALE_IP --engine whisper.cpp --model ~/.local/share/private-flow/models/ggml-small.en.bin
 python3 bridge/server.py pair        # in another terminal, to pair a phone
 python3 bridge/server.py model download base.en   # fetch + verify a model
 ```
 
-`--engine auto` (the default) uses Voxtype when it is installed and no `--model` is given, otherwise whisper.cpp. whisper.cpp options: `--model PATH` (default: the first model in `~/.local/share/private-flow/models`), `--whisper-cli PATH` (default: found on `PATH`), `--language CODE` (default `auto`, or `en` for `.en` models). Each recording runs `whisper-cli` once; on a CPU-only Linux machine the turbo model takes about 3 s for a short sentence, `base.en` about 0.3 s. Segment lines are joined and non-speech tags such as `[BLANK_AUDIO]` are dropped.
+`--engine auto` (the default) uses Voxtype when it is installed and no `--model` is given, otherwise whisper.cpp. whisper.cpp options: `--model PATH` (default: the first model in `~/.local/share/private-flow/models`), `--whisper-cli PATH` (default: found on `PATH`), `--language CODE` (default `auto`, or `en` for `.en` models). Each recording runs `whisper-cli` once (a persistent `whisper-server` was measured and only saved about 0.5 s per request). Segment lines are joined and non-speech tags such as `[BLANK_AUDIO]` are dropped.
 
 ### Voxtype engine
 

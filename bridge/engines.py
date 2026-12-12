@@ -18,11 +18,14 @@ def models_dir():
     base = os.environ.get('XDG_DATA_HOME') or str(Path.home()/'.local'/'share')
     return Path(base)/'private-flow'/'models'
 
-# Installer-offered models, best first: (file, size bytes, SHA-256 from Hugging Face LFS metadata, description).
+# Installer-offered models, most accurate first: (file, size bytes, SHA-256 from Hugging Face LFS metadata, description).
+# Measured on CPU (3.4 s clip, whisper.cpp 1.9.x): large-v3-turbo 5.8 s / small.en 1.2 s / base.en 0.7 s on 4 cores.
+# The q5_0 quantized turbo was *slower* than full precision on CPU (10 s), so it isn't offered.
 MODELS = {
-    'large-v3-turbo-q5_0': ('ggml-large-v3-turbo-q5_0.bin', 574041195, '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2', 'Recommended: accurate, multilingual, 550 MB'),
-    'base.en': ('ggml-base.en.bin', 147964211, 'a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002', 'Fast, English only, 150 MB, for older computers'),
-    'large-v3-turbo': ('ggml-large-v3-turbo.bin', 1624555275, '1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69', 'Full precision, multilingual, 1.6 GB'),
+    'large-v3-turbo': ('ggml-large-v3-turbo.bin', 1624555275, '1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69', 'Most accurate, multilingual, 1.6 GB. Needs a GPU or Apple Silicon'),
+    'small.en': ('ggml-small.en.bin', 487614201, 'c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d', 'Good accuracy, English, 490 MB. Best for CPU-only servers'),
+    'small': ('ggml-small.bin', 487601967, '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b', 'Like small.en but multilingual, 490 MB'),
+    'base.en': ('ggml-base.en.bin', 147964211, 'a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002', 'Fastest, English, 150 MB. For 1-2 core servers'),
 }
 MODEL_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{}'
 

@@ -56,11 +56,16 @@ def ink(image,b):
     return sum(max(abs(c[i]-background[i]) for i in range(3))>=3 for c in image.crop(b).getdata())
 def open_editor(opacity,size):
     shell('am','start','-W','--activity-clear-top','-n','dev.privateflow/.MainActivity')
-    tree=dump()
-    seeks={n.attrib.get('content-desc'):n for n in tree.iter('node') if n.attrib.get('class')=='android.widget.SeekBar'}
-    segments={n.attrib.get('content-desc'):n for n in tree.iter('node')}
-    tap(*center(rect(segments[f'Bubble size {(70,85,100,115)[size]}%'])))
-    a,b,c,d=rect(seeks['Bubble opacity']);tap(round(a+42+(c-a-84)*(opacity-20)/80),(b+d)//2)
+    want=f'Bubble size {(70,85,100,115)[size]}%'
+    for _ in range(6):  # appearance card sits below the fold since the 0.5.0 redesign
+        tree=dump()
+        nodes={n.attrib.get('content-desc'):n for n in tree.iter('node')}
+        if want in nodes and 'Bubble opacity' in nodes:break
+        shell('input','swipe','800','1800','800','900','400');time.sleep(.3)
+    else:raise AssertionError('Bubble appearance controls missing')
+    tap(*center(rect(nodes[want])))
+    pad=round(11*int(shell('getprop','ro.sf.lcd_density').strip() or 420)/160)  # SeekBar side padding is 11dp
+    a,b,c,d=rect(nodes['Bubble opacity']);tap(round(a+pad+(c-a-2*pad)*(opacity-20)/80),(b+d)//2)
     for _ in range(4):
         nodes=[n for n in dump().iter('node') if n.attrib.get('text')=='Try dictation']
         if nodes:tap(*center(rect(nodes[0])));break

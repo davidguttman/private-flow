@@ -14,8 +14,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** A disabled choice is still visible: never substitute an address-less device by its name. */
-data class InputChoice(val input: RecordingInput, val identity: InputIdentity?, val unavailableReason: String?)
 data class InputCaptureStatus(val phase: String = "idle", val actual: RecordingInput? = null, val error: String? = null)
 data class InputSnapshot(
     val configured: InputSelection,
@@ -47,12 +45,15 @@ object MicrophoneInputs {
         val edit = prefs(context).edit()
         when (selection) {
             InputSelection.Automatic -> edit.clear()
-            is InputSelection.Explicit -> edit.putBoolean("explicit", true).putString("label", choice?.displayName()).putInt("type", selection.identity.type).putString("address", selection.identity.address)
+            is InputSelection.Explicit -> edit.putBoolean("explicit", true).putString("label", choice?.baseName()).putInt("type", selection.identity.type).putString("address", selection.identity.address)
         }
         // Immediate memory update; the selection is snapshotted when a capture starts.
         edit.apply()
     }
-    fun savedName(context: Context) = prefs(context).getString("label", null) ?: "Selected microphone"
+    fun savedName(context: Context): String {
+        val identity = (configured(context) as? InputSelection.Explicit)?.identity
+        return inputDisplayName(prefs(context).getString("label", null) ?: "Selected microphone", identity)
+    }
     internal fun bluetooth(type: Int) = type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLE_HEADSET
     internal fun requireBluetoothIfNeeded(context: Context, type: Int) {
         if (bluetooth(type) && !hasBluetoothPermission(context)) throw RouteFailure("Nearby devices permission is required for the selected Bluetooth microphone. Open Private Flow to grant it.")
@@ -79,28 +80,18 @@ object MicrophoneInputs {
     internal fun communicationDevices(context: Context): List<AudioDeviceInfo> =
         if (!hasBluetoothPermission(context)) emptyList() else
             context.getSystemService(AudioManager::class.java).availableCommunicationDevices.filter { bluetooth(it.type) }
-    private fun selectable(context: Context) = InputPolicy.selectable(
-        inputs(context), communicationDevices(context).map { describeSafely(context, it) },
+    private fun choices(context: Context, permissionNeeded: Boolean) = InputPolicy.choices(
+        inputs(context), communicationDevices(context).map { describeSafely(context, it) }, permissionNeeded,
     )
     internal fun resolveSelectable(context: Context, identity: InputIdentity): RecordingInput {
-        val choices = selectable(context)
-        if (bluetooth(identity.type) && choices.none { InputPolicy.identity(it) == identity })
+        val choices = choices(context, !hasBluetoothPermission(context))
+        if (bluetooth(identity.type) && choices.none { it.identity == identity })
             throw RouteFailure("Selected Bluetooth microphone is not offered by Android. $bluetoothRoutingNotice")
-        return InputPolicy.resolve(identity, choices)
+        return InputPolicy.requireSelectable(identity, choices)
     }
     fun snapshot(context: Context): InputSnapshot {
-        val inputs = selectable(context)
         val permissionNeeded = !hasBluetoothPermission(context)
-        return InputSnapshot(configured(context), inputs.map { input ->
-            val identity = InputPolicy.identity(input)
-            val reason = when {
-                input.bluetooth && permissionNeeded -> "Nearby devices permission required"
-                identity == null -> "Android does not expose a stable identity for this input"
-                inputs.count { InputPolicy.identity(it) == identity } != 1 -> "Ambiguous device identity"
-                else -> null
-            }
-            InputChoice(input, identity, reason)
-        }, permissionNeeded, captureStatus)
+        return InputSnapshot(configured(context), choices(context, permissionNeeded), permissionNeeded, captureStatus)
     }
     /** Initial + device/preference/capture updates on main. Refresh snapshot after a permission result. */
     fun observe(context: Context, changed: (InputSnapshot) -> Unit): AutoCloseable {

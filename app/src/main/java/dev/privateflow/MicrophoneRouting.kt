@@ -16,7 +16,34 @@ sealed interface InputSelection {
 }
 class RouteFailure(message: String) : IllegalStateException(message)
 
+/** A disabled choice is still visible: never substitute an address-less device by its name. */
+data class InputChoice(val input: RecordingInput, val identity: InputIdentity?, val unavailableReason: String?)
 object InputPolicy {
+    fun choices(inputs: List<RecordingInput>, communication: List<RecordingInput>, permissionNeeded: Boolean): List<InputChoice> {
+        val merged = selectable(inputs, communication)
+        val counts = merged.groupingBy { identity(it) }.eachCount()
+        val offered = communication.filter { it.bluetooth }.mapNotNull { identity(it) }.toSet()
+        return merged.map { input ->
+            val key = identity(input)
+            val reason = when {
+                input.bluetooth && permissionNeeded -> "Nearby devices permission required"
+                key == null -> "Android does not expose a stable identity for this input"
+                counts[key] != 1 -> "Ambiguous device identity"
+                input.bluetooth && key !in offered -> "Android does not offer this Bluetooth communication route"
+                else -> null
+            }
+            InputChoice(input, key, reason)
+        }
+    }
+
+    fun requireSelectable(key: InputIdentity, choices: List<InputChoice>): RecordingInput {
+        val matches = choices.filter { it.identity == key }
+        val choice = matches.firstOrNull() ?: throw RouteFailure("Selected microphone unavailable. Reconnect it or choose Automatic.")
+        choice.unavailableReason?.let { throw RouteFailure(it) }
+        if (matches.size != 1) throw RouteFailure("Ambiguous device identity")
+        return choice.input
+    }
+
     /** Selectable endpoints are distinct from currently published recording sources. */
     fun selectable(inputs: List<RecordingInput>, communication: List<RecordingInput>): List<RecordingInput> {
         val merged = inputs.toMutableList()
@@ -192,4 +219,19 @@ fun awaitInputRoute(
     }
 }
 
-internal fun RecordingInput.displayName() = if (builtIn) "Phone microphone" else label.ifBlank { "External microphone" }
+internal fun RecordingInput.baseName() = if (builtIn) "Phone microphone" else label.ifBlank { "External microphone" }
+
+private val displayedMac = Regex("(?i)(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}")
+
+/** The same identity gets the same device code even when its namesake is disconnected. */
+internal fun inputDisplayName(name: String, identity: InputIdentity?): String {
+    // Framework product names can themselves contain an address, even without a usable identity.
+    val safeName = displayedMac.replace(name, "Bluetooth microphone")
+    if (identity == null || identity.address.isEmpty()) return safeName
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+        .digest("${identity.type}:${identity.address}".toByteArray())
+    val code = digest.take(5).joinToString("") { "%02X".format(it) }.chunked(5).joinToString("-")
+    return "$safeName · $code"
+}
+
+internal fun RecordingInput.displayName() = inputDisplayName(baseName(), InputPolicy.identity(this))

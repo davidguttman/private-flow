@@ -40,6 +40,45 @@ class MicrophoneRoutingTest {
         assertEquals(earbuds, InputPolicy.resolve(InputPolicy.identity(earbuds)!!, listOf(car, earbuds)))
         assertEquals(InputPolicy.identity(earbuds), InputPolicy.identity(earbuds.copy(address = earbuds.address.lowercase())))
     }
+    @Test fun bluetoothChoicesShareSaveEligibilityInBothDirections() {
+        val source = device()
+        val endpoint = device(70, "AA:BB:CC:DD:EE:02")
+        val choices = InputPolicy.choices(listOf(source), listOf(endpoint), false)
+        val disabled = choices.single { it.input == source }
+        assertTrue(disabled.unavailableReason!!.contains("communication route"))
+        rejects { InputPolicy.requireSelectable(disabled.identity!!, choices) }
+        val enabled = choices.single { it.input == endpoint }
+        assertNull(enabled.unavailableReason)
+        assertEquals(endpoint, InputPolicy.requireSelectable(enabled.identity!!, choices))
+        for (invalid in listOf(
+            InputPolicy.choices(listOf(source), listOf(source, source.copy(id = 99)), false),
+            InputPolicy.choices(listOf(source, source.copy(id = 99)), listOf(source), false),
+            InputPolicy.choices(emptyList(), listOf(source), true),
+        )) {
+            assertTrue(invalid.all { it.unavailableReason != null })
+            rejects { InputPolicy.requireSelectable(disabled.identity!!, invalid) }
+        }
+    }
+
+    @Test fun sameNamedChoicesKeepDistinctLabelsAcrossReorderReconnectAndDisconnect() {
+        val first = device()
+        val second = device(2, "FF:01:CC:DD:EE:01") // Even identical address suffixes must differ.
+        fun labels(vararg endpoints: RecordingInput) =
+            InputPolicy.choices(emptyList(), endpoints.toList(), false).associate { it.identity to it.input.displayName() }
+        val names = labels(first, second)
+        assertEquals(2, names.values.toSet().size)
+        assertEquals(names, labels(second.copy(id = 20), first.copy(id = 10)))
+        for (input in listOf(first, second)) {
+            val key = InputPolicy.identity(input)!!
+            val name = names.getValue(key)
+            assertTrue(name.startsWith("Earbuds"))
+            assertFalse(name.contains(input.address))
+            assertEquals(name, labels(input).getValue(key))
+            assertEquals(name, inputDisplayName(input.baseName(), key)) // Saved name + identity, no live devices.
+            assertFalse(input.copy(address = "", label = input.address).displayName().contains(input.address))
+            assertFalse(input.copy(label = input.address).displayName().contains(input.address))
+        }
+    }
     @Test fun missingSelectionNeverFallsBack() {
         rejects { InputPolicy.resolve(InputPolicy.identity(device())!!, emptyList()) }
     }

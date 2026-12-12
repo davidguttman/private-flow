@@ -19,7 +19,8 @@ import time
 import urllib.parse
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from voxtype_settings import default_config_path, read_settings, apply_text_settings, SettingsError
+from voxtype_settings import SettingsError
+from engines import EngineError, make_engine
 
 MAX_AUDIO = 16000 * 2 * 300 + 4096
 
@@ -88,7 +89,7 @@ def render_qr(text, light_terminal=False):
 
 def pair_command(argv):
     parser = argparse.ArgumentParser(prog='server.py pair', description='Show a QR code to pair a phone with the running bridge.')
-    parser.add_argument('--state-dir', default=str(Path.home()/'.local/share/private-flow'))
+    parser.add_argument('--state-dir', default=str(Path(os.environ.get('XDG_DATA_HOME') or Path.home()/'.local'/'share')/'private-flow'))
     parser.add_argument('--no-qr', action='store_true', help='Print only the address and code')
     parser.add_argument('--light-terminal', action='store_true', help='Use if your terminal has a light background')
     args = parser.parse_args(argv)
@@ -107,7 +108,7 @@ def pair_command(argv):
 
 class BridgeServer(ThreadingHTTPServer):
     daemon_threads = True
-    def __init__(self, address, state_dir, config=None):
+    def __init__(self, address, state_dir, config=None, engine=None):
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(self.state_dir, 0o700)
@@ -117,14 +118,12 @@ class BridgeServer(ThreadingHTTPServer):
         self.pair_attempts = {}
         self.lock = threading.Lock()
         self.transcription = threading.BoundedSemaphore(1)
-        self.config = str(Path(config).expanduser()) if config else str(default_config_path())
-        self.voxtype = shutil.which('voxtype')
-        if not self.voxtype:
-            raise RuntimeError('voxtype is not installed')
+        self.engine = engine or make_engine('auto', config)
         super().__init__(address, Handler)
         self.endpoint = f'http://{address[0]}:{self.server_port}'
         write_private(self.state_dir / 'endpoint', self.endpoint)
         print(f'Private Flow bridge: {self.endpoint}', flush=True)
+        print(f'Transcription: {self.engine.describe()}', flush=True)
         print(f'Pairing code (15 minutes, single use): {self.pair_code}', flush=True)
         command = 'private-flow pair' if shutil.which('private-flow') else f'{sys.executable} {Path(__file__).resolve()} pair'
         print(f'To pair a phone with a QR code, run: {command}', flush=True)
@@ -180,7 +179,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, {'error': 'Not found'})
         if not self.authorized():
             return self.reply(401, {'error': 'Pair this device first'})
-        self.reply(200, {'status': 'ok', 'engine': 'voxtype', 'processing': 'local'})
+        self.reply(200, {'status': 'ok', 'engine': self.server.engine.name, 'processing': 'local'})
 
     def do_POST(self):
         if self.path == '/pair':
@@ -206,26 +205,12 @@ class Handler(BaseHTTPRequestHandler):
             # Private RAM-backed scratch file, removed on every exit path.
             scratch = '/dev/shm' if Path('/dev/shm').is_dir() else None
             with tempfile.TemporaryDirectory(prefix='private-flow-', dir=scratch) as directory:
-                config_source, settings = read_settings(self.server.config)
-                # Snapshot the existing settings for this request, not a second
-                # profile. This also prevents changes between privacy validation
-                # and the Voxtype process reading its settings.
-                config_snapshot = Path(directory) / 'voxtype.toml'
-                config_snapshot.write_text(config_source)
-                os.chmod(config_snapshot, 0o600)
                 source = Path(directory) / 'audio.wav'
                 source.write_bytes(data)
                 os.chmod(source, 0o600)
-                cmd = [self.server.voxtype, '-q', '--config', str(config_snapshot), 'transcribe', str(source)]
-                result = subprocess.run(cmd, capture_output=True, text=True, timeout=110)
-                if result.returncode:
-                    raise SettingsError('Local Voxtype transcription failed')
-                preamble, separator, text = result.stdout.partition('\n\n')
-                if not separator or not preamble.startswith('Loading audio file:') or 'Processing ' not in preamble:
-                    raise SettingsError('Unexpected Voxtype output format')
-                text = clean_pause_ellipses(apply_text_settings(text.strip(),settings))
+                text = clean_pause_ellipses(self.server.engine.transcribe(source, directory).strip())
             self.reply(200, {'text': text})
-        except SettingsError as error:
+        except (SettingsError, EngineError) as error:
             self.reply(503, {'error': str(error)})
         except (ValueError, wave.Error, EOFError) as error:
             self.reply(400, {'error': str(error)})
@@ -269,13 +254,26 @@ if __name__ == '__main__':
     if sys.argv[1:2] == ['pair']:
         pair_command(sys.argv[2:])
         sys.exit(0)
+    if sys.argv[1:2] == ['model']:
+        from engines import model_command
+        model_command(sys.argv[2:])
+        sys.exit(0)
     parser = argparse.ArgumentParser()
     parser.add_argument('--bind', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=8767)
-    parser.add_argument('--state-dir', default=str(Path.home()/'.local/share/private-flow'))
-    parser.add_argument('--config', help='Override the existing Voxtype config path (default: your normal Voxtype configuration)')
+    parser.add_argument('--state-dir', default=str(Path(os.environ.get('XDG_DATA_HOME') or Path.home()/'.local'/'share')/'private-flow'))
+    parser.add_argument('--engine', choices=['auto', 'whisper.cpp', 'voxtype'], default='auto',
+                        help='auto: Voxtype if installed, otherwise whisper.cpp')
+    parser.add_argument('--model', help='whisper.cpp model file (default: first model in ~/.local/share/private-flow/models)')
+    parser.add_argument('--whisper-cli', help='Path to whisper-cli (default: found on PATH)')
+    parser.add_argument('--language', help="whisper.cpp language code, or 'auto' (default: auto; 'en' for .en models)")
+    parser.add_argument('--config', help='Voxtype only: override the config path (default: your normal Voxtype configuration)')
     args = parser.parse_args()
     address = ipaddress.ip_address(args.bind)
     if not address.is_loopback and address not in ipaddress.ip_network('100.64.0.0/10'):
         parser.error('Bind only to loopback or your encrypted Tailscale IP')
-    BridgeServer((args.bind, args.port), args.state_dir, args.config).serve_forever()
+    try:
+        engine = make_engine(args.engine, args.config, args.model, args.whisper_cli, args.language)
+    except EngineError as error:
+        parser.exit(1, f'Cannot start: {error}\n')
+    BridgeServer((args.bind, args.port), args.state_dir, engine=engine).serve_forever()

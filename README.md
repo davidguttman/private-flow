@@ -1,6 +1,6 @@
 # Private Flow
 
-Android floating-bubble dictation with local Voxtype transcription on your own computer.
+Android floating-bubble dictation, transcribed by Whisper on your own computer (macOS or Linux), never in the cloud.
 
 ## What this version does
 
@@ -12,7 +12,7 @@ Android floating-bubble dictation with local Voxtype transcription on your own c
 - Shows a live microphone waveform and an Android recording notification.
 - Replaces Done with a spinner and “Transcribing” immediately after submission; only Cancel remains active until the result arrives.
 - Sends 16-kHz mono PCM WAV over your encrypted Tailscale connection.
-- Uses the host’s existing Voxtype configuration by default: model, language, local engine, spoken punctuation, word replacements, and configured post-processing command. No separate phone profile is created.
+- Transcribes with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a Whisper model on your computer. If the computer already uses Voxtype for desktop dictation, the bridge can use that instead, with the host’s existing Voxtype configuration: model, language, local engine, spoken punctuation, word replacements, and configured post-processing command. No separate phone profile is created.
 - Removes pause ellipses (`...` / `…`) locally after transcription, without rewriting words or changing ordinary sentence punctuation and paragraph breaks.
 - Inserts through Android’s accessibility editing connection at the original selection, preserving actual surrounding text. Placeholder strings exposed as accessibility text are never copied into the editor. Your existing keyboard remains selected; native paste is the fallback when an editing connection is unavailable.
 - Every nonblank insertion ends with an ASCII space, with the cursor after it—even before existing whitespace or punctuation. Mid-sentence, only the transcript's first letter is lowercased (including names, acronyms, and “I”); field/paragraph starts and positions after `. ! ?` retain the original case. Punctuation and existing editor contents are preserved. Context is read locally from the real editing connection; unavailable context preserves case, still adding the space. Blank transcripts do nothing.
@@ -39,11 +39,11 @@ The sideloadable APK is at `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Set up your computer
 
-Private Flow transcribes on a computer you own. You need:
+Private Flow transcribes on a computer you own: a Mac (Apple Silicon recommended) or a Linux machine. You need:
 
-- **Linux** with **Voxtype** installed and working (`voxtype setup model` picks and downloads a model). The bridge uses your normal Voxtype settings.
-- **Python 3.11+** (no extra packages).
-- **Tailscale** signed in on both the computer and the phone, on the same tailnet.
+- **Tailscale** signed in on both the computer and the phone, on the same tailnet (<https://tailscale.com/download>).
+- **Python 3.9+**. macOS already has it once the Command Line Tools are installed (`xcode-select --install`).
+- On macOS, **Homebrew** (<https://brew.sh>), so the installer can add whisper.cpp.
 
 Then, from this repository:
 
@@ -51,7 +51,17 @@ Then, from this repository:
 ./bridge/install.sh
 ```
 
-It checks the requirements, installs a `private-flow` command in `~/.local/bin`, sets up a `private-flow-bridge` systemd user service bound only to the computer's Tailscale address, and shows a QR code. `--dry-run` prints what it would do without changing anything; `--port` changes the port (default 8767). If a hand-edited `private-flow-bridge.service` already exists, it is left untouched unless you pass `--force` (a `.bak` copy is kept).
+The installer:
+
+1. Checks Python and Tailscale.
+2. Installs **whisper.cpp** if needed: `brew install whisper.cpp` on macOS (GPU via Metal), or a pinned source build on Linux (needs git, cmake and a C++ compiler; CUDA is enabled automatically when `nvcc` is present). An existing working `whisper-cli` is reused, and broken ones are skipped.
+3. Downloads a Whisper model into `~/.local/share/private-flow/models`, verifies its SHA-256 and can resume an interrupted download. Choose `large-v3-turbo-q5_0` (default: accurate, multilingual, 550 MB), `base.en` (fast, English only, 150 MB) or `large-v3-turbo` (1.6 GB).
+4. Installs a `private-flow` command in `~/.local/bin` and a background service bound only to the computer's Tailscale address: launchd on macOS (logs in `~/Library/Logs/private-flow-bridge.log`), a systemd user service on Linux.
+5. Shows a pairing QR code.
+
+Options: `--dry-run` prints the plan without changing anything; `--model NAME`; `--port N` (default 8767); `--yes` skips confirmation prompts. If a hand-edited service file already exists, it is left untouched unless you pass `--force` (a `.bak` copy is kept). `private-flow model list` / `private-flow model download NAME` manage models later; re-run the installer with `--model NAME --force` to switch.
+
+**Already use Voxtype?** If `voxtype` is installed, the installer uses it by default so phone dictation matches your desktop settings (model, replacements, post-processing). Pass `--engine whisper.cpp` to use whisper.cpp instead.
 
 ### Pair a phone
 
@@ -66,12 +76,17 @@ Android may require **Allow restricted settings** from the app-info menu before 
 
 ## Run the bridge by hand
 
-Requires Python 3.11+ and an installed, configured `voxtype` that already works locally, including its configured model. No Python dependencies (QR codes use the vendored, MIT-licensed `bridge/qrcodegen.py`).
+Requires Python 3.9+ (3.11+ for the Voxtype engine) and no Python packages. QR codes use the vendored, MIT-licensed `bridge/qrcodegen.py`.
 
 ```
-python3 bridge/server.py --bind YOUR_TAILSCALE_IP --port 8767
+python3 bridge/server.py --bind YOUR_TAILSCALE_IP --engine whisper.cpp --model ~/.local/share/private-flow/models/ggml-large-v3-turbo-q5_0.bin
 python3 bridge/server.py pair        # in another terminal, to pair a phone
+python3 bridge/server.py model download base.en   # fetch + verify a model
 ```
+
+`--engine auto` (the default) uses Voxtype when it is installed and no `--model` is given, otherwise whisper.cpp. whisper.cpp options: `--model PATH` (default: the first model in `~/.local/share/private-flow/models`), `--whisper-cli PATH` (default: found on `PATH`), `--language CODE` (default `auto`, or `en` for `.en` models). Each recording runs `whisper-cli` once; on a CPU-only Linux machine the turbo model takes about 3 s for a short sentence, `base.en` about 0.3 s. Segment lines are joined and non-speech tags such as `[BLANK_AUDIO]` are dropped.
+
+### Voxtype engine
 
 By default the bridge reads `$XDG_CONFIG_HOME/voxtype/config.toml` (normally `~/.config/voxtype/config.toml`) on every request. Changes to that normal configuration apply to the next phone dictation. `--config /path/to/config.toml` is only an explicit override. The old bridge-only config is now a test fixture, not an application default.
 
@@ -83,7 +98,7 @@ Pairing state lives in `~/.local/share/private-flow/` (mode 0700): `pairing.json
 
 ## Privacy boundary
 
-Only captured audio goes to the bridge; existing editor text stays on Android. The bridge processes audio in a private RAM-backed temporary directory on Linux and removes it after completion, timeout, or failure. Cancellation prevents insertion but an already-uploaded request may finish on the computer before its temporary files are removed. The receiving app controls text after insertion; native paste / clipboard fallback follows Android clipboard handling. Tailscale may relay encrypted packets; no external service receives plaintext audio through this implementation.
+Only captured audio goes to the bridge; existing editor text stays on Android. The bridge processes audio in a private temporary directory (RAM-backed `/dev/shm` on Linux; the per-user temporary folder on macOS) and removes it after completion, timeout, or failure. Cancellation prevents insertion but an already-uploaded request may finish on the computer before its temporary files are removed. The receiving app controls text after insertion; native paste / clipboard fallback follows Android clipboard handling. Tailscale may relay encrypted packets; no external service receives plaintext audio through this implementation.
 
 ## Verification
 
@@ -104,7 +119,7 @@ For placeholder regression, set `PRIVATE_FLOW_BASELINE_APK` to an existing **0.2
 
 `uv run python scripts/verify_insertion_formatting.py` checks exact text **and cursor** using the current editor fixture APK, real microphone WAV capture, and a loopback text-response fixture (no Voxtype inference or baseline APK). It covers sequential dictations, keyboard input immediately afterward, sentence/paragraph starts, intentionally lowercased names/acronyms/“I”, selection replacement, insertion before whitespace/punctuation, unmarked hints, blank transcripts, and unavailable/short context. Use the already-running disposable emulator and saved loopback connection described above; install both current APKs first. Results are saved under ignored `evidence/insertion-formatting/`. Cursor observation and unavailable-context simulation exist only in the separate androidTest APK, not the shipped app.
 
-`python -m unittest discover -s bridge -v` checks authentication, code reuse rejection, hashed credential storage, malformed WAV rejection, inherited config / live config changes / text processing, private temporary-config cleanup, remote-backend rejection, and pause formatting. Set `PRIVATE_FLOW_TEST_WAV` to a spoken WAV fixture for real Voxtype integration; `PRIVATE_FLOW_EXPECTED_TEXT` sets its expected phrase.
+`python -m unittest discover -s bridge -v` checks the whisper.cpp engine (output cleanup, model/binary discovery, engine selection, resumable SHA-256-verified model downloads, and with `PRIVATE_FLOW_WHISPER_CLI`, `PRIVATE_FLOW_WHISPER_MODEL` and `PRIVATE_FLOW_TEST_WAV` set, a real HTTP → whisper.cpp transcription), plus authentication, code reuse rejection, hashed credential storage, malformed WAV rejection, inherited config / live config changes / text processing, private temporary-config cleanup, remote-backend rejection, and pause formatting. Set `PRIVATE_FLOW_TEST_WAV` to a spoken WAV fixture for real Voxtype integration; `PRIVATE_FLOW_EXPECTED_TEXT` sets its expected phrase.
 
 `uv run python scripts/verify_bubble_position.py` checks first-run placement, real drags to both sides, saved preference wiring, accessibility-service rebinds, app process restarts, idle touch-window stability, and off-screen position clamping. It requires the debug app and editor-fixture APKs above, refuses non-emulator devices, and restores the original position keys and accessibility service settings on exit without replacing unrelated preferences. It does not record audio or need a bridge. Run the existing touch regression separately for recording/tap/shrink coverage.
 

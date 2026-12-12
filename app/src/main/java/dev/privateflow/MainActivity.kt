@@ -166,7 +166,7 @@ class MainActivity : Activity() {
             r.add(text(when (connectionState) { "ok" -> "Connected"; "failed" -> "Can't reach your computer"; "checking" -> "Checking…"; else -> "Paired" }, 15f, Palette.ink, 500), lp(0, -2, 1f, start = 8))
             connectionCard.add(r)
             connectionCard.add(text(host, 18f, Palette.ink, 600), lp(top = 12))
-            connectionCard.add(text(when (connectionState) { "failed" -> "Make sure it's awake, the bridge is running, and you're on Tailscale."; else -> "Voxtype on your computer · over Tailscale" }, 13f, if (connectionState == "failed") Palette.warn else Palette.faint), lp(top = 4))
+            connectionCard.add(text(when (connectionState) { "failed" -> "Make sure it's awake, the bridge is running, and you're on Tailscale."; else -> "Transcribed on your computer · over Tailscale" }, 13f, if (connectionState == "failed") Palette.warn else Palette.faint), lp(top = 4))
             val actions = row()
             actions.add(pill("Check again", "secondary") { checkConnection() }.apply { contentDescription = "Check connection" }, lp(0, -2, 1f))
             actions.add(pill("Pair again", "secondary") { showPairForm = true; renderConnection() }, lp(0, -2, 1f, start = 10))

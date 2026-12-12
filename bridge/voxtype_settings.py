@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import tomllib
 
 class SettingsError(ValueError):
     pass
@@ -17,6 +16,7 @@ def default_config_path():
     return Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home()/'.config')))/'voxtype'/'config.toml'
 
 def read_settings(path):
+    import tomllib  # Python 3.11+; imported here so the Whisper engine also runs on older Pythons
     try:
         source=Path(path).read_text()
         settings=tomllib.loads(source)

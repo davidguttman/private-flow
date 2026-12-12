@@ -49,11 +49,11 @@ class VoxtypeSettingsTests(unittest.TestCase):
             path.write_text(source)
             with patch.dict(os.environ,{'XDG_CONFIG_HOME':str(home)}),contextlib.redirect_stdout(io.StringIO()):
                 server=BridgeServer(('127.0.0.1',0),str(Path(temp)/'devices'))
-            self.assertEqual(Path(server.config),path)
+            self.assertEqual(server.engine.name,"voxtype");self.assertEqual(Path(server.engine.config),path)
             worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
             snapshots=[];real_run=subprocess.run
             def fake_voxtype(command,**kwargs):
-                if command[0]==server.voxtype:
+                if command[0]==server.engine.binary:
                     snapshot=Path(command[command.index('--config')+1]);snapshots.append(snapshot)
                     self.assertNotEqual(snapshot,path)
                     self.assertEqual(snapshot.read_text(),path.read_text())

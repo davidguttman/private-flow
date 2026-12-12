@@ -1,0 +1,16 @@
+<resources>
+    <color name="pf_background">#121110</color>
+    <color name="pf_ink">#EFE8DC</color>
+    <color name="pf_lavender">#EACDF6</color>
+    <color name="pf_icon_bg">#1C161F</color>
+    <style name="PrivateFlow" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/pf_background</item>
+        <item name="android:colorBackground">@color/pf_background</item>
+        <item name="android:statusBarColor">@color/pf_background</item>
+        <item name="android:navigationBarColor">@color/pf_background</item>
+        <item name="android:colorAccent">@color/pf_lavender</item>
+        <item name="android:colorControlActivated">@color/pf_lavender</item>
+        <item name="android:textColorHighlight">#66EACDF6</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

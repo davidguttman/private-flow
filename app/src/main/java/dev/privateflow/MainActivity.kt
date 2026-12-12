@@ -2,101 +2,427 @@ package dev.privateflow
 
 import android.Manifest
 import android.app.Activity
+import android.app.Dialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
-import android.view.WindowInsetsController
+import android.view.inputmethod.EditorInfo
 import android.widget.*
 import org.json.JSONObject
 
 class MainActivity : Activity() {
-    private lateinit var status: TextView
-    private lateinit var micButton: Button
-    private var micDialog: android.app.AlertDialog? = null
+    private val ui by lazy { Ui(this) }
+    private lateinit var setupCard: LinearLayout
+    private lateinit var connectionCard: LinearLayout
+    private lateinit var micSummary: TextView
+    private lateinit var tryButton: Button
+    private var micDialog: Dialog? = null
     private var micRows: LinearLayout? = null
     private var micObserver: AutoCloseable? = null
+    private var connectionState = "unchecked" // unchecked | checking | ok | failed
+    private var connectionError: String? = null
+    private var pairing = false
+    private var pairError: String? = null
+    private var showPairForm = false
 
+    private val connection get() = getSharedPreferences("connection", MODE_PRIVATE)
+    private val paired get() = connection.contains("token")
+    private fun micGranted() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.statusBarColor = Palette.paper; window.navigationBarColor = Palette.paper
+        val body = ui.column().apply { setBackgroundColor(Palette.paper) }
+        val scroll = ScrollView(this).apply { setBackgroundColor(Palette.paper); isFillViewport = true; isVerticalScrollBarEnabled = false; addView(body) }
+        // Root keeps content out from under the status bar; the scroll clips below it.
+        val root = FrameLayout(this).apply { setBackgroundColor(Palette.paper); addView(scroll) }
+        setContentView(root)
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val bars = insets.getInsets(WindowInsets.Type.systemBars())
+            v.setPadding(0, bars.top, 0, 0)
+            body.setPadding(ui.dp(20), ui.dp(24), ui.dp(20), bars.bottom + ui.dp(32)); insets
+        }
+        with(ui) {
+            // Hero
+            val brand = row()
+            brand.add(BubbleGlyph(this@MainActivity), lp(dp(30), dp(30)))
+            brand.add(TextView(this@MainActivity).apply {
+                textSize = 22f; setTextColor(Palette.ink); letterSpacing = -.01f
+                text = android.text.SpannableStringBuilder().apply {
+                    append("Private", android.text.style.TypefaceSpan(Fonts.get(this@MainActivity, 600, true)), 0)
+                    append(" flow", android.text.style.TypefaceSpan(Fonts.get(this@MainActivity, 500, true, italic = true)), 0)
+                    setSpan(android.text.style.ForegroundColorSpan(Palette.lavender), 8, 12, 0)
+                }
+                contentDescription = "Private Flow"
+            }, lp(-2, -2, start = 10))
+            body.add(brand)
+            body.add(text("Your voice.\nYour machine.", 32f, Palette.ink, 600, serif = true).apply { setLineSpacing(0f, .92f); includeFontPadding = false; letterSpacing = -.015f }, lp(top = 34))
+            body.add(text("Keep your keyboard. Tap the bubble in any text field, speak, then tap ✓. Your words land at the cursor.", 15f, Palette.muted).apply { setLineSpacing(0f, 1.4f) }, lp(top = 12))
+            tryButton = pill("Try dictation") { startActivity(Intent(this@MainActivity, TestEditorActivity::class.java)) }
+            body.add(tryButton, lp(-1, -2, top = 24))
+
+            // Setup
+            body.add(heading("Setup"), lp(top = 36, bottom = 12))
+            setupCard = card().apply { setPadding(dp(16), dp(4), dp(16), dp(4)) }
+            body.add(setupCard)
+
+            // Computer
+            body.add(heading("Your computer"), lp(top = 30, bottom = 12))
+            connectionCard = card()
+            body.add(connectionCard)
+
+            // Microphone
+            body.add(heading("Microphone"), lp(top = 30, bottom = 12))
+            val micCard = card().apply {
+                background = ripple(shape(Palette.card, 14), 14); isClickable = true; isFocusable = true
+                setOnClickListener { pickMicrophone() }; contentDescription = "Microphone"
+            }
+            val micRow = row()
+            val micText = column()
+            micText.add(text("Input order", 15f, Palette.ink, 600))
+            micSummary = text("Android Automatic", 13f, Palette.faint)
+            micText.add(micSummary, lp(top = 2))
+            micRow.add(micText, lp(0, -2, 1f))
+            micRow.add(text("›", 26f, Palette.faint), lp(-2, -2, start = 12))
+            micCard.add(micRow)
+            body.add(micCard)
+
+            // Appearance
+            body.add(heading("Bubble"), lp(top = 30, bottom = 12))
+            body.add(appearanceCard())
+
+            // Footer
+            body.add(text("Speech is transcribed on your computer, never in the cloud. No analytics. Recordings are deleted right after transcription.", 13f, Palette.faint).apply { gravity = Gravity.CENTER; setLineSpacing(0f, 1.4f) }, lp(top = 36, start = 16, end = 16))
+            val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull()
+            body.add(text("Private Flow ${version ?: ""}".trim(), 12f, Palette.line).apply { gravity = Gravity.CENTER }, lp(top = 10))
+        }
+    }
+
+    // ---------- Setup ----------
+    private fun renderSetup(): Unit = with(ui) {
+        setupCard.removeAllViews()
+        data class Step(val title: String, val detail: String, val done: Boolean, val action: String, val run: () -> Unit)
+        val steps = listOf(
+            Step("Microphone", "So you can talk to it", micGranted(), "Allow") { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS), 1) },
+            Step("Floating bubble", "Shows beside text fields", Settings.canDrawOverlays(this@MainActivity), "Allow") { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) },
+            Step("Accessibility", "Puts your words at the cursor", FlowAccessibilityService.instance != null, "Turn on") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+            Step("Pair computer", if (paired) "Connected to your bridge" else "Finish below", paired, "Pair") { connectionCard.requestFocus(); connectionCard.parent.requestChildFocus(connectionCard, connectionCard) },
+        )
+        val allDone = steps.all { it.done }
+        if (allDone) {
+            val r = row().apply { setPadding(0, dp(12), 0, dp(12)) }
+            r.add(StepMark(this@MainActivity, 0, true), lp(dp(30), dp(30)))
+            val c = column()
+            c.add(text("You're all set", 15f, Palette.ink, 600))
+            c.add(text("Tap the bubble in any app to dictate.", 13f, Palette.faint), lp(top = 2))
+            r.add(c, lp(0, -2, 1f, start = 14))
+            setupCard.add(r)
+            return@with
+        }
+        steps.forEachIndexed { i, s ->
+            if (i > 0) setupCard.add(divider(), lp(-1, 1))
+            val r = row().apply { setPadding(0, dp(12), 0, dp(12)) }
+            r.add(StepMark(this@MainActivity, i + 1, s.done), lp(dp(30), dp(30)))
+            val c = column()
+            c.add(text(s.title, 15f, if (s.done) Palette.muted else Palette.ink, 600))
+            if (!s.done) c.add(text(s.detail, 13f, Palette.faint), lp(top = 2))
+            r.add(c, lp(0, -2, 1f, start = 14))
+            if (!s.done && i < 3) r.add(pill(s.action, "primary", s.run).apply { minHeight = dp(38); minimumHeight = dp(38); setPadding(dp(16), 0, dp(16), 0); textSize = 14f; contentDescription = "${s.action} ${s.title}" }, lp(-2, dp(38), start = 8))
+            setupCard.add(r)
+        }
+    }
+
+    // ---------- Connection ----------
+    private fun renderConnection(): Unit = with(ui) {
+        connectionCard.removeAllViews()
+        connectionCard.background = shape(Palette.card, 14); connectionCard.setPadding(dp(16), dp(16), dp(16), dp(16))
+        if (paired && !showPairForm) {
+            val host = connection.getString("url", "")!!.removePrefix("http://").removePrefix("https://")
+            val tint = when (connectionState) { "ok" -> Palette.goodDot; "failed" -> Palette.warn; else -> Palette.faint }
+            connectionCard.background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                intArrayOf(GradientDriver.mix(tint, Palette.card, .16f), Palette.card)).apply { cornerRadius = dp(14).toFloat() }
+            connectionCard.setPadding(dp(18), dp(18), dp(18), dp(18))
+            val r = row()
+            r.add(View(this@MainActivity).apply { background = GradientDriver.halo(tint, dp(4)) }, lp(dp(18), dp(18)))
+            r.add(text(when (connectionState) { "ok" -> "Connected"; "failed" -> "Can't reach your computer"; "checking" -> "Checking…"; else -> "Paired" }, 15f, Palette.ink, 500), lp(0, -2, 1f, start = 8))
+            connectionCard.add(r)
+            connectionCard.add(text(host, 18f, Palette.ink, 600), lp(top = 12))
+            connectionCard.add(text(when (connectionState) { "failed" -> "Make sure it's awake, the bridge is running, and you're on Tailscale."; else -> "Voxtype on your computer · over Tailscale" }, 13f, if (connectionState == "failed") Palette.warn else Palette.faint), lp(top = 4))
+            val actions = row()
+            actions.add(pill("Check again", "secondary") { checkConnection() }.apply { contentDescription = "Check connection" }, lp(0, -2, 1f))
+            actions.add(pill("Pair again", "secondary") { showPairForm = true; renderConnection() }, lp(0, -2, 1f, start = 10))
+            connectionCard.add(actions, lp(top = 16))
+            return@with
+        }
+        connectionCard.add(text(if (paired) "Pair again" else "Connect your computer", 15f, Palette.ink, 600))
+        connectionCard.add(text("Run the bridge on your computer, then enter the address and pairing code it shows.", 13f, Palette.faint), lp(top = 2))
+        fun field(hint: String, password: Boolean) = EditText(this@MainActivity).apply {
+            this.hint = hint; setSingleLine(); textSize = 16f; setTextColor(Palette.ink); setHintTextColor(Palette.faint)
+            background = shape(Palette.field, 16, Palette.line); setPadding(dp(16), 0, dp(16), 0); minHeight = dp(52); typeface = face(400)
+            inputType = InputType.TYPE_CLASS_TEXT or if (password) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = if (password) EditorInfo.IME_ACTION_DONE else EditorInfo.IME_ACTION_NEXT
+            typeface = face(400) // password inputType resets to monospace; restore Inter after it
+        }
+        val url = field("http://100.x.x.x:8767", false).apply { setText(connection.getString("url", "")); contentDescription = "Bridge address" }
+        val code = field("Pairing code", true).apply { contentDescription = "Pairing code" }
+        connectionCard.add(text("Computer address", 14f, Palette.muted, 600), lp(top = 18, bottom = 8))
+        connectionCard.add(url, lp(-1, dp(52)))
+        connectionCard.add(text("Pairing code", 14f, Palette.muted, 600), lp(top = 16, bottom = 8))
+        connectionCard.add(code, lp(-1, dp(52)))
+        pairError?.let { connectionCard.add(text(it, 13f, Palette.warn), lp(top = 10)) }
+        val actions = row()
+        val pairButton = pill(if (pairing) "Pairing…" else "Pair with computer") { pair(url.text.toString(), code.text.toString()) }.apply { isEnabled = !pairing; alpha = if (pairing) .6f else 1f }
+        actions.add(pairButton, lp(0, -2, 1f))
+        if (paired) actions.add(pill("Cancel", "secondary") { showPairForm = false; pairError = null; renderConnection() }, lp(-2, -2, start = 8))
+        connectionCard.add(actions, lp(top = 18))
+    }
+
+    private fun pair(rawUrl: String, rawCode: String) {
+        val endpoint = rawUrl.trim().trimEnd('/')
+        try { Bridge.validateEndpoint(endpoint) } catch (e: Exception) { pairError = e.message ?: "That address doesn't look right"; renderConnection(); return }
+        val code = rawCode.trim()
+        if (code.isEmpty()) { pairError = "Enter the pairing code shown on your computer"; renderConnection(); return }
+        pairing = true; pairError = null; renderConnection()
+        Thread {
+            try {
+                val result = Bridge.request(endpoint, "/pair", JSONObject().put("code", code).toString().toByteArray(), null, "application/json")
+                val auth = JSONObject(result).getString("token")
+                connection.edit().putString("url", endpoint).putString("token", auth).apply()
+                runOnUiThread { pairing = false; showPairForm = false; connectionState = "ok"; toast("Paired. Speech stays on your computer."); refresh() }
+            } catch (e: Exception) { runOnUiThread { pairing = false; pairError = e.message ?: "Pairing failed"; renderConnection() } }
+        }.start()
+    }
+
+    private fun checkConnection() {
+        if (!paired) return
+        connectionState = "checking"; renderConnection()
+        Thread {
+            val error = try { Bridge.health(this); null } catch (e: Exception) { e.message ?: "Not connected" }
+            runOnUiThread { connectionState = if (error == null) "ok" else "failed"; connectionError = error; renderConnection() }
+        }.start()
+    }
+
+    // ---------- Appearance ----------
+    private fun appearanceCard(): View = with(ui) {
+        val appearance = getSharedPreferences("appearance", MODE_PRIVATE)
+        val sizes = intArrayOf(70, 85, 100, 115)
+        val opacity = { appearance.getInt("opacity", 100).coerceIn(20, 100) }
+        val sizeIndex = { appearance.getInt("size", 1).coerceIn(0, 3) }
+        val card = card()
+
+        // Preview: a mock message field with the bubble beside it.
+        val stage = FrameLayout(this@MainActivity).apply { background = shape(Palette.field, 12) }
+        val field = row().apply { background = shape(Palette.well, 22); setPadding(dp(16), 0, dp(16), 0) }
+        field.add(View(this@MainActivity).apply { setBackgroundColor(Palette.lavender) }, lp(dp(2), dp(20), end = 6))
+        field.add(text("Message", 15f, Palette.faint), lp(0, -2, 1f))
+        stage.addView(field, FrameLayout.LayoutParams(-1, dp(44), Gravity.CENTER_VERTICAL).apply { setMargins(dp(14), 0, dp(86), 0) })
+        val glyph = BubbleGlyph(this@MainActivity, fill = false, scale = { floatArrayOf(.7f, .85f, 1f, 1.15f)[sizeIndex()] }, alpha = { opacity() * 255 / 100 })
+        stage.addView(glyph, FrameLayout.LayoutParams(dp(72), dp(72), Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(8) })
+        card.add(stage, lp(-1, dp(104)))
+        fun changed() { glyph.invalidate(); FlowAccessibilityService.instance?.refreshAppearance() }
+
+        // Size: segmented control.
+        card.add(text("Size", 15f, Palette.ink, 600), lp(top = 20, bottom = 10))
+        val segments = row()
+        val labels = arrayOf("S", "M", "L", "XL")
+        val segmentViews = labels.mapIndexed { i, l ->
+            text(l, 16f, Palette.muted, 500, serif = true).apply {
+                gravity = Gravity.CENTER; contentDescription = "Bubble size ${sizes[i]}%"; isClickable = true; isFocusable = true
+            }
+        }
+        fun paintSegments() = segmentViews.forEachIndexed { i, v ->
+            val on = i == sizeIndex(); v.isSelected = on
+            v.background = ripple(GradientDriver.segment(Palette.well, if (on) Palette.lavender else Palette.well, dp(14).toFloat(), dp(2)), 14)
+            v.setTextColor(if (on) Palette.ink else Palette.muted)
+        }
+        segmentViews.forEachIndexed { i, v ->
+            v.setOnClickListener { appearance.edit().putInt("size", i).apply(); paintSegments(); changed() }
+            segments.add(v, lp(0, dp(52), 1f, start = if (i == 0) 0 else 8))
+        }
+        paintSegments()
+        card.add(segments)
+
+        // Opacity
+        val opacityRow = row()
+        opacityRow.add(text("Opacity", 15f, Palette.ink, 600), lp(0, -2, 1f))
+        val opacityValue = text("${opacity()}%", 13f, Palette.faint).apply { fontFeatureSettings = "tnum" }
+        opacityRow.add(opacityValue, lp(-2, -2))
+        card.add(opacityRow, lp(top = 20))
+        card.add(SeekBar(this@MainActivity).apply {
+            contentDescription = "Bubble opacity"; min = 20; max = 100; progress = opacity()
+            progressTintList = ColorStateList.valueOf(Palette.lavender); thumbTintList = ColorStateList.valueOf(Palette.ink)
+            progressBackgroundTintList = ColorStateList.valueOf(Palette.well); setPadding(dp(11), 0, dp(11), 0)
+            thumb = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setSize(dp(22), dp(22)); setColor(Palette.ink) }; thumbTintList = null
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) { appearance.edit().putInt("opacity", value).apply(); opacityValue.text = "$value%"; changed() }
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+                override fun onStopTrackingTouch(bar: SeekBar?) {}
+            })
+        }, lp(-1, dp(40), top = 4))
+
+        // Shrink
+        card.add(divider(), lp(-1, 1, top = 12, bottom = 14))
+        val shrinkRow = row()
+        val shrinkText = column()
+        shrinkText.add(text("Shrink when idle", 15f, Palette.ink, 600))
+        shrinkText.add(text("Becomes a small dot after 5 seconds", 13f, Palette.faint), lp(top = 2))
+        shrinkRow.add(shrinkText, lp(0, -2, 1f))
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        shrinkRow.add(Switch(this@MainActivity).apply {
+            contentDescription = "Shrink to a dot after 5 seconds"; isChecked = appearance.getBoolean("shrink", true)
+            // Dogear-style toggle: 50x30 pill, 24dp knob; accent track + dark knob when on.
+            trackDrawable = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(15).toFloat(); setSize(dp(50), dp(30)); setColor(Color.WHITE) }
+            thumbDrawable = android.graphics.drawable.InsetDrawable(android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setSize(dp(24), dp(24)); setColor(Color.WHITE) }, dp(3))
+            trackTintList = ColorStateList(states, intArrayOf(Palette.lavender, Palette.well))
+            thumbTintList = ColorStateList(states, intArrayOf(Palette.onLavender, Palette.muted))
+            showText = false; switchMinWidth = dp(50)
+            setOnCheckedChangeListener { _, on -> appearance.edit().putBoolean("shrink", on).apply(); changed() }
+        }, lp(-2, -2, start = 12))
+        card.add(shrinkRow)
+        card
+    }
+
+    // ---------- Microphone ----------
     private fun renderMicrophones(snapshot: InputSnapshot) {
         val preferences = snapshot.configured
-        val name = preferences.firstOrNull()?.displayName() ?: "Android Automatic"
-        micButton.text = "Microphone preference: $name" + if (preferences.isNotEmpty()) " → fallback" else ""
+        micSummary.text = if (preferences.isEmpty()) "Android Automatic" else preferences.joinToString("  →  ") { it.displayName() } + "  →  Automatic"
         val rows = micRows ?: return
         rows.removeAllViews()
-        fun label(title: String) { rows.addView(TextView(this).apply { text = title; setPadding(0, 12, 0, 12) }) }
-        fun row(title: String, enabled: Boolean = true, action: () -> Unit) {
-            rows.addView(Button(this).apply { text = title; isAllCaps = false; isEnabled = enabled; setOnClickListener { action() } })
-        }
-        fun save(values: List<InputPreference>) { MicrophoneInputs.save(this, values) }
-        val capture = snapshot.capture
-        label(capture.detail ?: when (capture.phase) {
-            "idle" -> "Not recording. Preferences apply to the next dictation."
-            "failed" -> capture.error ?: "Recording unavailable"
-            "cancelled" -> "Recording cancelled"
-            else -> capture.phase.replaceFirstChar { it.uppercase() } +
-                (capture.actual?.let { " · Last used: " + it.displayName() } ?: "")
-        })
-        label("Preference order — first usable microphone wins")
-        preferences.forEachIndexed { index, pref ->
-            val matches = snapshot.choices.filter { it.identity == pref.identity }
-            val reason = when {
-                MicrophoneInputs.bluetooth(pref.identity.type) && snapshot.bluetoothPermissionNeeded -> "Nearby devices permission needed; skipped for now"
-                matches.isEmpty() -> "Disconnected or not offered by Android; remembered"
-                matches.size != 1 -> "Ambiguous identity; skipped for now"
-                else -> matches.single().unavailableReason ?: "Available"
+        with(ui) {
+            fun save(values: List<InputPreference>) { MicrophoneInputs.save(this@MainActivity, values) }
+            val capture = snapshot.capture
+            val status = capture.detail ?: when (capture.phase) {
+                "idle" -> null
+                "failed" -> capture.error ?: "Recording unavailable"
+                "cancelled" -> "Recording cancelled"
+                else -> capture.phase.replaceFirstChar { it.uppercase() } + (capture.actual?.let { " · using " + it.displayName() } ?: "")
             }
-            label("${index + 1}. ${pref.displayName()} · $reason")
-            val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            fun control(title: String, enabled: Boolean = true, action: () -> Unit) {
-                controls.addView(Button(this).apply {
-                    text = title; isAllCaps = false; isEnabled = enabled
-                    contentDescription = "$title ${pref.displayName()}"
-                    setOnClickListener { action() }
-                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            status?.let { rows.add(text(it, 13f, if (capture.phase == "failed") Palette.warn else Palette.muted).apply { background = shape(Palette.well, 12); setPadding(dp(12), dp(10), dp(12), dp(10)) }, lp(bottom = 14)) }
+
+            rows.add(eyebrow("Try in this order"), lp(bottom = 8))
+            val order = column().apply { background = shape(Palette.well, 14); setPadding(dp(16), dp(4), dp(6), dp(4)) }
+            fun iconButton(glyph: String, desc: String, enabled: Boolean, action: () -> Unit) = TextView(this@MainActivity).apply {
+                text = glyph; textSize = 17f; gravity = Gravity.CENTER; contentDescription = desc; isEnabled = enabled
+                setTextColor(if (enabled) Palette.muted else Palette.line); background = ripple(shape(Color.TRANSPARENT, 20), 20)
+                isClickable = enabled; setOnClickListener { action() }
             }
-            control("Move up", index > 0) { save(PreferenceOrder.move(preferences, index, -1)) }
-            control("Move down", index < preferences.lastIndex) { save(PreferenceOrder.move(preferences, index, 1)) }
-            control("Remove") { save(PreferenceOrder.remove(preferences, pref.identity)) }
-            rows.addView(controls)
-        }
-        label("${preferences.size + 1}. Android Automatic — always the final fallback. Android chooses the input.")
-        if (preferences.isNotEmpty()) row("Use only Automatic (clear preferences)") { save(emptyList()) }
-        label("Add a microphone preference")
-        for (choice in snapshot.choices.sortedByDescending { it.input.builtIn }) {
-            val id = choice.identity
-            if (preferences.any { it.identity == id }) continue
-            row("Add: " + choice.input.displayName() + (choice.unavailableReason?.let { " · $it" } ?: ""), id != null && choice.unavailableReason == null) {
-                try { if (id != null) MicrophoneInputs.add(this, id) }
-                catch (e: RouteFailure) { toast(e.message ?: "Microphone unavailable") }
+            fun rank(n: Int, auto: Boolean = false) = text(n.toString(), 13f, if (auto) Palette.muted else Palette.onLavender, 600).apply {
+                gravity = Gravity.CENTER; background = shape(if (auto) Palette.line else Palette.lavender, 14); fontFeatureSettings = "tnum"
             }
+            preferences.forEachIndexed { index, pref ->
+                val matches = snapshot.choices.filter { it.identity == pref.identity }
+                val reason = when {
+                    MicrophoneInputs.bluetooth(pref.identity.type) && snapshot.bluetoothPermissionNeeded -> "Needs Nearby devices permission"
+                    matches.isEmpty() -> "Not connected · remembered"
+                    matches.size != 1 -> "Ambiguous · skipped for now"
+                    else -> matches.single().unavailableReason ?: "Available"
+                }
+                if (index > 0) order.add(divider(), lp(-1, 1))
+                val r = row().apply { setPadding(0, dp(8), 0, dp(8)) }
+                r.add(rank(index + 1), lp(dp(28), dp(28)))
+                val c = column()
+                c.add(text(pref.displayName(), 15f, Palette.ink, 600))
+                c.add(text(reason, 13f, if (reason == "Available") Palette.good else Palette.faint), lp(top = 1))
+                r.add(c, lp(0, -2, 1f, start = 12))
+                r.add(iconButton("↑", "Move up ${pref.displayName()}", index > 0) { save(PreferenceOrder.move(preferences, index, -1)) }, lp(dp(40), dp(40)))
+                r.add(iconButton("↓", "Move down ${pref.displayName()}", index < preferences.lastIndex) { save(PreferenceOrder.move(preferences, index, 1)) }, lp(dp(40), dp(40)))
+                r.add(iconButton("✕", "Remove ${pref.displayName()}", true) { save(PreferenceOrder.remove(preferences, pref.identity)) }, lp(dp(40), dp(40)))
+                order.add(r)
+            }
+            if (preferences.isNotEmpty()) order.add(divider(), lp(-1, 1))
+            val auto = row().apply { setPadding(0, dp(10), 0, dp(10)) }
+            auto.add(rank(preferences.size + 1, true), lp(dp(28), dp(28)))
+            val ac = column()
+            ac.add(text("Android Automatic", 15f, Palette.ink, 600))
+            ac.add(text("Always the last fallback", 13f, Palette.faint), lp(top = 1))
+            auto.add(ac, lp(0, -2, 1f, start = 12))
+            order.add(auto)
+            rows.add(order)
+            if (preferences.isNotEmpty()) rows.add(pill("Use only Automatic", "quiet") { save(emptyList()) }, lp(-2, -2, top = 4))
+
+            val addable = snapshot.choices.sortedByDescending { it.input.builtIn }.filter { c -> preferences.none { it.identity == c.identity } }
+            if (addable.isNotEmpty()) {
+                rows.add(eyebrow("Add a microphone"), lp(top = 18, bottom = 8))
+                val list = column().apply { background = shape(Palette.well, 14); setPadding(dp(16), dp(4), dp(16), dp(4)) }
+                addable.forEachIndexed { i, choice ->
+                    val id = choice.identity
+                    val usable = id != null && choice.unavailableReason == null
+                    if (i > 0) list.add(divider(), lp(-1, 1))
+                    val r = row().apply {
+                        setPadding(0, dp(10), 0, dp(10)); isEnabled = usable; isClickable = usable
+                        background = ripple(shape(Color.TRANSPARENT, 12), 12)
+                        contentDescription = "Add: " + choice.input.displayName()
+                        setOnClickListener {
+                            try { if (id != null) MicrophoneInputs.add(this@MainActivity, id) }
+                            catch (e: RouteFailure) { toast(e.message ?: "Microphone unavailable") }
+                        }
+                    }
+                    r.add(text("+", 18f, if (usable) Palette.ink else Palette.faint, 500).apply { gravity = Gravity.CENTER; background = shape(Palette.line, 14) }, lp(dp(28), dp(28)))
+                    val c = column()
+                    c.add(text(choice.input.displayName(), 15f, if (usable) Palette.ink else Palette.faint, 600))
+                    choice.unavailableReason?.let { c.add(text(it, 13f, Palette.faint), lp(top = 1)) }
+                    r.add(c, lp(0, -2, 1f, start = 12))
+                    list.add(r)
+                }
+                rows.add(list)
+            }
+            if (snapshot.bluetoothPermissionNeeded) rows.add(pill("Show Bluetooth microphones", "secondary") {
+                requestPermissions(arrayOf(MicrophoneInputs.bluetoothPermission), 42)
+            }, lp(-1, -2, top = 14))
+            rows.add(text(snapshot.bluetoothRoutingNotice, 12f, Palette.faint).apply { setLineSpacing(0f, 1.35f) }, lp(top = 16))
+            val actions = row()
+            actions.add(pill("Refresh", "secondary") { renderMicrophones(MicrophoneInputs.snapshot(this@MainActivity)) }, lp(0, -2, 1f))
+            actions.add(pill("Bluetooth", "secondary") { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }.apply { contentDescription = "Bluetooth settings" }, lp(0, -2, 1f, start = 10))
+            rows.add(actions, lp(top = 14))
         }
-        if (snapshot.bluetoothPermissionNeeded) row("Allow nearby devices to see Bluetooth microphones") {
-            requestPermissions(arrayOf(MicrophoneInputs.bluetoothPermission), 42)
-        }
-        label(snapshot.bluetoothRoutingNotice)
-        row("Refresh microphones") { renderMicrophones(MicrophoneInputs.snapshot(this)) }
-        row("Bluetooth settings") { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
     }
 
-    private fun pickMicrophone() {
-        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,12,32,12) }
+    private fun pickMicrophone(): Unit = with(ui) {
+        val sheet = column().apply {
+            background = GradientDriver.topRounded(Palette.sheet, dp(24).toFloat())
+            setPadding(dp(20), dp(10), dp(20), dp(20))
+            setOnApplyWindowInsetsListener { v, insets -> v.setPadding(dp(20), dp(10), dp(20), dp(20) + insets.getInsets(WindowInsets.Type.navigationBars()).bottom); insets }
+        }
+        sheet.add(View(this@MainActivity).apply { background = shape(Palette.line, 3) }, lp(dp(36), dp(5), bottom = 14).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        val head = row()
+        head.add(text("Microphone", 26f, Palette.ink, 600, serif = true), lp(0, -2, 1f))
+        val dialog = Dialog(this@MainActivity)
+        head.add(pill("Done", "primary") { dialog.dismiss() }.apply { minHeight = dp(40); minimumHeight = dp(40); setPadding(dp(18), 0, dp(18), 0) }, lp(-2, dp(40)))
+        sheet.add(head)
+        sheet.add(text("Private Flow tries these top to bottom. Missing ones are skipped, and if one disconnects mid-sentence the audio so far is kept. Changes apply to your next dictation.", 14f, Palette.muted).apply { setLineSpacing(0f, 1.45f) }, lp(top = 8, bottom = 18))
+        val rows = column()
         micRows = rows
-        renderMicrophones(MicrophoneInputs.snapshot(this))
-        micDialog = android.app.AlertDialog.Builder(this).setTitle("Microphone")
-            .setMessage("Try microphones from top to bottom, then Android Automatic. Missing or unusable devices are skipped. If a microphone disconnects, earlier audio is kept while the next option starts. Changes apply next time.")
-            .setView(ScrollView(this).apply { addView(rows) }).setNegativeButton("Close", null).create()
-        micDialog?.setOnDismissListener { micRows = null; micDialog = null }
-        micDialog?.show()
+        renderMicrophones(MicrophoneInputs.snapshot(this@MainActivity))
+        val scroll = ScrollView(this@MainActivity).apply { addView(rows) }
+        sheet.add(scroll, lp(-1, -2))
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        dialog.setContentView(sheet)
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.BOTTOM)
+            setDecorFitsSystemWindows(false) // sheet runs under the nav bar; padding comes from insets
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (resources.displayMetrics.heightPixels * .88f).toInt())
+            setWindowAnimations(android.R.style.Animation_InputMethod)
+            navigationBarColor = Palette.sheet
+            setDimAmount(.55f)
+        }
+        sheet.layoutParams?.height = ViewGroup.LayoutParams.MATCH_PARENT
+        (scroll.layoutParams as LinearLayout.LayoutParams).apply { height = 0; weight = 1f }
+        dialog.setOnDismissListener { micRows = null; micDialog = null }
+        micDialog = dialog
+        dialog.show()
     }
+
+    // ---------- Lifecycle ----------
     override fun onStart() {
         super.onStart()
         micObserver = MicrophoneInputs.observe(this, ::renderMicrophones)
@@ -105,104 +431,48 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
         if (code == 42) renderMicrophones(MicrophoneInputs.snapshot(this))
+        refresh()
     }
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-        window.statusBarColor = Color.rgb(250,249,239)
-        window.navigationBarColor = Color.rgb(250,249,239)
-        val prefs = getSharedPreferences("connection", MODE_PRIVATE)
-        val body = LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(28,64,28,30); setBackgroundColor(Color.rgb(250,249,239)) }
-        val scroll=ScrollView(this).apply { addView(body) }; setContentView(scroll)
-        body.setOnApplyWindowInsetsListener { v,insets -> val bars=insets.getInsets(WindowInsets.Type.systemBars());v.setPadding(28,bars.top+40,28,bars.bottom+30);insets }
-        fun label(text:String, size:Float=16f)=TextView(this).apply { this.text=text; textSize=size; setTextColor(Color.rgb(25,25,25)); setPadding(0,12,0,12); body.addView(this) }
-        label("Private Flow",36f).setTypeface(null,Typeface.BOLD)
-        label("Your voice. Your machine.",20f)
-        label("Keep your keyboard. Tap the floating bubble, speak, then tap ✓ to insert your words.")
-        status=label("",14f)
-        fun button(text:String, action:()->Unit) { body.addView(Button(this).apply { this.text=text; isAllCaps=false; setOnClickListener { action() } }) }
-        button("1 · Allow microphone") { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.POST_NOTIFICATIONS),1) }
-        button("2 · Allow floating bubble") { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:$packageName"))) }
-        button("3 · Enable Private Flow accessibility") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        micButton = Button(this).apply { isAllCaps = false; text = "Microphone"; setOnClickListener { pickMicrophone() } }
-        body.addView(micButton)
-        label("Bubble appearance",22f)
-        val appearance=getSharedPreferences("appearance",MODE_PRIVATE)
-        val preview=object:View(this) {
-            private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
-            override fun onDraw(canvas:Canvas) {
-                val scale=floatArrayOf(.7f,.85f,1f,1.15f)[appearance.getInt("size",1).coerceIn(0,3)]
-                val d=resources.displayMetrics.density*scale
-                canvas.save();canvas.translate(width/2f-26*d,height/2f-26*d);canvas.scale(d,d)
-                paint.color=Color.rgb(234,205,246);paint.alpha=appearance.getInt("opacity",100).coerceIn(20,100)*255/100
-                canvas.drawRoundRect(2f,2f,50f,50f,17f,17f,paint)
-                paint.color=Color.rgb(28,22,31);paint.alpha=appearance.getInt("opacity",100).coerceIn(20,100)*255/100;paint.strokeWidth=2f;paint.strokeCap=Paint.Cap.ROUND
-                floatArrayOf(9f,17f,12f,7f,20f).forEachIndexed { i,h -> canvas.drawLine(18f+i*4,26f-h/2,18f+i*4,26f+h/2,paint) }
-                canvas.restore()
-            }
-        }
-        body.addView(preview,LinearLayout.LayoutParams(-1,(84*resources.displayMetrics.density).toInt()))
-        fun updateAppearance() { preview.invalidate();FlowAccessibilityService.instance?.refreshAppearance() }
-        val sizes=intArrayOf(70,85,100,115)
-        val sizeLabel=label("Bubble size: ${sizes[appearance.getInt("size",1).coerceIn(0,3)]}%")
-        body.addView(SeekBar(this).apply {
-            contentDescription="Bubble size";max=3;progress=appearance.getInt("size",1).coerceIn(0,3)
-            setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar:SeekBar?,value:Int,fromUser:Boolean) { appearance.edit().putInt("size",value).apply();sizeLabel.text="Bubble size: ${sizes[value]}%";updateAppearance() }
-                override fun onStartTrackingTouch(bar:SeekBar?) {}
-                override fun onStopTrackingTouch(bar:SeekBar?) {}
-            })
-        })
-        val opacityLabel=label("Opacity: ${appearance.getInt("opacity",100)}%")
-        body.addView(SeekBar(this).apply {
-            contentDescription="Bubble opacity";min=20;max=100;progress=appearance.getInt("opacity",100).coerceIn(20,100)
-            setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar:SeekBar?,value:Int,fromUser:Boolean) { appearance.edit().putInt("opacity",value).apply();opacityLabel.text="Opacity: $value%";updateAppearance() }
-                override fun onStartTrackingTouch(bar:SeekBar?) {}
-                override fun onStopTrackingTouch(bar:SeekBar?) {}
-            })
-        })
-        body.addView(Switch(this).apply {
-            text="Shrink to a dot after 5 seconds";isChecked=appearance.getBoolean("shrink",true)
-            setOnCheckedChangeListener { _,enabled -> appearance.edit().putBoolean("shrink",enabled).apply();updateAppearance() }
-        })
-        label("Changes save automatically and apply to the floating bubble immediately.",14f)
-        label("Connect your computer",22f)
-        val url=EditText(this).apply { hint="http://100.x.x.x:8767"; setSingleLine(); inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI; setText(prefs.getString("url","")); body.addView(this) }
-        val token=EditText(this).apply { hint="Pairing code"; setSingleLine(); inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD; body.addView(this) }
-        button("Pair with computer") {
-            val endpoint=url.text.toString().trim().trimEnd('/')
-            try { Bridge.validateEndpoint(endpoint) } catch(e:Exception) { toast(e.message ?: "Invalid address"); return@button }
-            val code=token.text.toString().trim()
-            if(code.isEmpty()) { toast("Enter the pairing code shown on your computer"); return@button }
-            Thread {
-                try {
-                    val result=Bridge.request(endpoint,"/pair",JSONObject().put("code",code).toString().toByteArray(),null,"application/json")
-                    val auth=JSONObject(result).getString("token")
-                    prefs.edit().putString("url",endpoint).putString("token",auth).apply()
-                    runOnUiThread { token.setText(""); toast("Paired. Speech stays on your computer."); refresh() }
-                } catch(e:Exception) { runOnUiThread { toast(e.message ?: "Pairing failed") } }
-            }.start()
-        }
-        button("Check connection") {
-            Thread { try { Bridge.health(this); runOnUiThread { toast("Connected to your private Voxtype bridge") } } catch(e:Exception) { runOnUiThread { toast(e.message ?: "Not connected") } } }.start()
-        }
-        button("Try dictation") { startActivity(Intent(this,TestEditorActivity::class.java)) }
-        label("No cloud fallback. No analytics. Recordings are discarded after transcription. Your computer must be awake and reachable through Tailscale.",14f)
+    override fun onResume() {
+        super.onResume(); refresh()
+        if (paired && connectionState != "checking") checkConnection()
     }
-    override fun onResume() { super.onResume(); refresh() }
-    private fun refresh() { if(!::status.isInitialized)return; status.text="Microphone: ${if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED) "✓" else "needed"}    Bubble: ${if(Settings.canDrawOverlays(this)) "✓" else "needed"}\nAccessibility: ${if(FlowAccessibilityService.instance!=null) "✓" else "needed"}    Paired: ${if(getSharedPreferences("connection",0).contains("token")) "✓" else "not yet"}" }
-    private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_LONG).show()
+    private fun refresh() {
+        if (!::setupCard.isInitialized) return
+        renderSetup(); renderConnection(); renderMicrophones(MicrophoneInputs.snapshot(this))
+    }
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+}
+
+object GradientDriver {
+    fun circle(color: Int) = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(color) }
+    fun halo(color: Int, ring: Int) = android.graphics.drawable.LayerDrawable(arrayOf(circle(mix(color, Palette.paper, .22f)), circle(color))).apply { setLayerInset(1, ring, ring, ring, ring) }
+    fun segment(fill: Int, border: Int, r: Float, w: Int) = android.graphics.drawable.GradientDrawable().apply { setColor(fill); cornerRadius = r; setStroke(w, border) }
+    fun mix(a: Int, b: Int, t: Float): Int = Color.rgb(
+        (Color.red(a) * t + Color.red(b) * (1 - t)).toInt(), (Color.green(a) * t + Color.green(b) * (1 - t)).toInt(), (Color.blue(a) * t + Color.blue(b) * (1 - t)).toInt())
+    fun topRounded(color: Int, r: Float) = android.graphics.drawable.GradientDrawable().apply { setColor(color); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f) }
 }
 
 class TestEditorActivity : Activity() {
-    override fun onCreate(state:Bundle?) {
+    override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        val layout=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(28,70,28,28); setBackgroundColor(Color.rgb(250,249,239)) }
-        layout.addView(TextView(this).apply { text="Try your private dictation"; textSize=26f; setPadding(0,0,0,24) })
-        layout.addView(EditText(this).apply { hint="Tap here, then tap the bubble"; id=View.generateViewId(); minLines=6; gravity=48; inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE; textSize=20f },LinearLayout.LayoutParams(-1,-2))
+        val ui = Ui(this)
+        window.statusBarColor = Palette.paper; window.navigationBarColor = Palette.paper
+        val layout = ui.column().apply { setBackgroundColor(Palette.paper) }
+        with(ui) {
+            layout.add(text("Try it", 30f, Palette.ink, 600, serif = true))
+            layout.add(text("Tap the box, then tap the bubble and say something. Tap ✓ when you're done.", 15f, Palette.muted).apply { setLineSpacing(0f, 1.4f) }, lp(top = 8, bottom = 22))
+            layout.add(EditText(this@TestEditorActivity).apply {
+                hint = "Tap here, then tap the bubble"; id = View.generateViewId(); minLines = 6; gravity = Gravity.TOP
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                textSize = 19f; setTextColor(Palette.ink); setHintTextColor(Palette.faint); setLineSpacing(0f, 1.3f); typeface = Fonts.get(this@TestEditorActivity, 400, true)
+                background = shape(Palette.field, 16, Palette.line); setPadding(dp(18), dp(16), dp(18), dp(16))
+            }, lp(-1, -2))
+        }
         setContentView(layout)
-        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-        layout.setOnApplyWindowInsetsListener { v,insets -> val bars=insets.getInsets(WindowInsets.Type.systemBars());v.setPadding(28,bars.top+40,28,bars.bottom+28);insets }
+        layout.setOnApplyWindowInsetsListener { v, insets ->
+            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+            v.setPadding(ui.dp(20), bars.top + ui.dp(28), ui.dp(20), bars.bottom + ui.dp(24)); insets
+        }
     }
 }

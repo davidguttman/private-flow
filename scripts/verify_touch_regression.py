@@ -58,12 +58,13 @@ def open_editor(opacity,size):
     shell('am','start','-W','--activity-clear-top','-n','dev.privateflow/.MainActivity')
     tree=dump()
     seeks={n.attrib.get('content-desc'):n for n in tree.iter('node') if n.attrib.get('class')=='android.widget.SeekBar'}
-    a,b,c,d=rect(seeks['Bubble size']);tap(round(a+42+(c-a-84)*size/3),(b+d)//2)
+    segments={n.attrib.get('content-desc'):n for n in tree.iter('node')}
+    tap(*center(rect(segments[f'Bubble size {(70,85,100,115)[size]}%'])))
     a,b,c,d=rect(seeks['Bubble opacity']);tap(round(a+42+(c-a-84)*(opacity-20)/80),(b+d)//2)
     for _ in range(4):
         nodes=[n for n in dump().iter('node') if n.attrib.get('text')=='Try dictation']
         if nodes:tap(*center(rect(nodes[0])));break
-        shell('input','swipe','800','1800','800','800','400');time.sleep(.2)
+        shell('input','swipe','800','800','800','1800','400');time.sleep(.2)  # Try dictation lives in the hero, above the appearance card
     else:raise AssertionError('Try dictation missing')
     fields=[n for n in dump().iter('node') if n.attrib.get('class')=='android.widget.EditText']
     assert fields

@@ -86,6 +86,7 @@ case "$ENGINE" in
     command -v voxtype >/dev/null || fail "voxtype is not installed. Use --engine whisper.cpp instead."
     ok "Engine: Voxtype $(voxtype --version 2>/dev/null | awk '{print $2}') with your existing settings (use --engine whisper.cpp to switch)"
     ENGINE_ARGS=(--engine voxtype)
+    ENGINE_BIN_DIR=$(dirname "$(command -v voxtype)")
     ;;
   whisper.cpp|whisper)
     works() { [ -n "$1" ] && "$1" --help >/dev/null 2>&1; }  # catches broken installs (e.g. missing libwhisper)
@@ -158,6 +159,7 @@ case "$ENGINE" in
     fi
     ok "Model: $MODEL_PATH"
     ENGINE_ARGS=(--engine whisper.cpp --model "$MODEL_PATH" --whisper-cli "$WHISPER_CLI")
+    ENGINE_BIN_DIR=$(dirname "$WHISPER_CLI")
     ;;
   *) fail "Unknown engine: $ENGINE (use whisper.cpp or voxtype)" ;;
 esac
@@ -172,6 +174,13 @@ ok "Command: private-flow"
 case ":$PATH:" in *":$BIN_DIR:"*) ;; *) say "Note: $BIN_DIR is not on your PATH. Add it, or run $WRAPPER directly." ;; esac
 
 ARGS=("$PYTHON" "$SERVER" --bind "$IP" --port "$PORT" "${ENGINE_ARGS[@]}")
+# Services don't get your shell's PATH; give them one that includes the engine and its helpers
+# (e.g. Voxtype's configured post-processing command).
+SERVICE_PATH=""
+for d in "${ENGINE_BIN_DIR:-}" "$BIN_DIR" /opt/homebrew/bin /usr/local/bin /usr/bin /bin; do
+  [ -n "$d" ] && [ -d "$d" ] || continue
+  case ":$SERVICE_PATH:" in *":$d:"*) ;; *) SERVICE_PATH=${SERVICE_PATH:+$SERVICE_PATH:}$d ;; esac
+done
 
 # Refuse to clobber a hand-edited service file unless --force.
 install_file() {  # install_file path content
@@ -182,6 +191,7 @@ install_file() {  # install_file path content
     diff -u "$path" <(printf '%s' "$body") | sed 's/^/    /' || true
     fail "Left it unchanged. Re-run with --force to replace it (a .bak copy is kept)."
   fi
+  if [ -L "$path" ]; then say "Note: $path is a symlink to $(readlink -f "$path"); the installer updates that file."; fi
   if [ "$DRY" = 1 ]; then say "would write $path"; return; fi
   mkdir -p "$(dirname "$path")"; [ -f "$path" ] && cp "$path" "$path.bak"
   printf '%s' "$body" > "$path"
@@ -203,6 +213,8 @@ if [ "$OS" = Darwin ]; then
   <array>
 $XML_ARGS  </array>
   <key>WorkingDirectory</key><string>$BRIDGE_DIR</string>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>$SERVICE_PATH</string></dict>
+  <key>Umask</key><integer>63</integer>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ThrottleInterval</key><integer>10</integer>
@@ -226,7 +238,9 @@ Wants=network-online.target
 
 [Service]
 WorkingDirectory=$BRIDGE_DIR
+Environment=PATH=$SERVICE_PATH
 ExecStart=${QUOTED# }
+UMask=0077
 Restart=on-failure
 RestartSec=5
 

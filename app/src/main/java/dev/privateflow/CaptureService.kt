@@ -31,27 +31,52 @@ class CaptureService:Service() {
     }
     fun finish(cancel:Boolean) { if(cancel)cancelled=true;recording=false }
     private fun capture() {
+        var inputRoute:AndroidInputRoute?=null
         try {
             if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED)error("Microphone permission is required")
-            val size=max(4096,AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT))
-            val mic=AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,size)
-            recorder=mic
-            require(mic.state==AudioRecord.STATE_INITIALIZED) { "Microphone unavailable" }
-            val pcm=ByteArrayOutputStream();val buffer=ByteArray(size)
-            mic.startRecording()
-            val limit=16000*2*300
-            while(recording && pcm.size()<limit) {
-                val n=mic.read(buffer,0,buffer.size)
-                if(n<0)error("Microphone read failed ($n)")
-                if(n>0) {
-                    pcm.write(buffer,0,n)
-                    var energy=0.0
-                    for(i in 0 until n-1 step 2) { val s=((buffer[i].toInt() and 255) or (buffer[i+1].toInt() shl 8)).toShort().toDouble();energy+=s*s }
-                    FlowAccessibilityService.instance?.amplitude=(sqrt(energy/(n/2))/5000).toFloat()
+            val route=AndroidInputRoute(this);inputRoute=route
+            val pcm=ByteArrayOutputStream()
+            try {
+                route.prepare { cancelled || !recording }
+                val size=max(4096,AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT))
+                val mic=AudioRecord(route.audioSource,16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,size)
+                recorder=mic
+                require(mic.state==AudioRecord.STATE_INITIALIZED) { "Microphone unavailable" }
+                val buffer=ByteArray(size)
+                route.start(mic,{ cancelled || !recording },size)
+                val limit=16000*2*300
+                var lastRead=SystemClock.elapsedRealtime()
+                while(recording && pcm.size()<limit) {
+                    route.verifyActive()
+                    // Nonblocking reads keep cancellation/route loss bounded even if the driver stalls.
+                    val n=mic.read(buffer,0,buffer.size,AudioRecord.READ_NON_BLOCKING)
+                    route.verifyActive()
+                    if(n<0)error("Microphone read failed ($n)")
+                    if(n>0) {
+                        lastRead=SystemClock.elapsedRealtime()
+                        pcm.write(buffer,0,n)
+                        var energy=0.0
+                        for(i in 0 until n-1 step 2) { val s=((buffer[i].toInt() and 255) or (buffer[i+1].toInt() shl 8)).toShort().toDouble();energy+=s*s }
+                        FlowAccessibilityService.instance?.amplitude=(sqrt(energy/(n/2))/5000).toFloat()
+                    } else {
+                        if(SystemClock.elapsedRealtime()-lastRead>2000)error("Microphone stopped providing audio")
+                        Thread.sleep(10)
+                    }
+                }
+                if(!cancelled)route.seal()
+            } finally {
+                // Release hardware and our communication request BEFORE any network request,
+                // including errors, cancellation, short recordings and failed route acquisition.
+                try {
+                    runCatching { recorder?.stop() }
+                    // Remove listeners while AudioRecord is still initialized.
+                    route.close()
+                } finally {
+                    try { recorder?.release() } finally { recorder=null }
                 }
             }
-            mic.stop();mic.release();recorder=null
             if(!cancelled) {
+                route.verifyBeforeUpload()
                 if(checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED) {
                     (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(1,
                         Notification.Builder(this,"dictation").setContentTitle("Transcribing on your computer")
@@ -63,13 +88,24 @@ class CaptureService:Service() {
                 require(data.size>=3200) { "Recording too short — try again" }
                 val header=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
                 header.put("RIFF".toByteArray()).putInt(36+data.size).put("WAVEfmt ".toByteArray()).putInt(16).putShort(1).putShort(1).putInt(16000).putInt(32000).putShort(2).putShort(16).put("data".toByteArray()).putInt(data.size)
-                val text=Bridge.transcribe(this,header.array()+data)
-                if(!cancelled)FlowAccessibilityService.instance?.captured(text,generation)
+                if(!cancelled) {
+                    route.verifyBeforeUpload()
+                    route.reportTranscribing()
+                    val text=Bridge.transcribe(this,header.array()+data)
+                    if(!cancelled)FlowAccessibilityService.instance?.captured(text,generation)
+                }
+                route.reportFinished()
             }
         } catch(e:Exception) {
+            // RouteFailure text is our static diagnostic, never audio, device addresses, names,
+            // transcript text, or bridge response bodies. Other exceptions log only their class.
+            android.util.Log.w("PrivateFlowCapture", if(e is RouteFailure) "Route rejected: "+e.message else "Capture failed: "+e.javaClass.simpleName)
+            inputRoute?.reportFailure(e.message?:"Dictation failed")
             if(!cancelled)FlowAccessibilityService.instance?.failed(e.message?:"Dictation failed",generation)
         } finally {
-            runCatching { recorder?.stop() };recorder?.release();recorder=null;recording=false
+            runCatching { recorder?.stop() };runCatching { recorder?.release() };recorder=null
+            runCatching { inputRoute?.close() };recording=false
+            if(cancelled)MicrophoneInputs.report(InputCaptureStatus("cancelled"))
             Handler(Looper.getMainLooper()).post { stopForeground(STOP_FOREGROUND_REMOVE);stopSelf() }
         }
     }

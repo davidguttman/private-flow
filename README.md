@@ -23,6 +23,10 @@ Android floating-bubble dictation with local Voxtype transcription on your own c
 
 This is an independent implementation, not a patched Wispr APK. The bubble's colors, shapes, and controls use Wispr's official Android demonstration as a visual reference. Complete screen-by-screen or pixel-perfect parity is **not verified**. Local rewriting/polishing, banking-app exclusions, streaming text, and all manufacturer-specific background recovery are not implemented.
 
+## Choose a microphone
+
+Open **Private Flow → Microphone** and select your earbuds. Grant Nearby devices permission if prompted. Automatic follows Android; an explicit choice is remembered and dictation stops rather than falling back when the selected route cannot be verified. Android does not offer every connected headset: if earbuds are missing while the car is active, select the earbuds in Android Bluetooth settings or disconnect the car, then retry. See [the API and safety notes](docs/microphone-routing.md) for permission handling, device identity limits, and Bluetooth input/output coupling.
+
 ## Build
 
 Requires JDK 17 or 21 and Android SDK platform/build tools 35. The Gradle wrapper supplies Gradle 8.13. Set `ANDROID_HOME` to your SDK directory or add `sdk.dir=/path/to/Android/sdk` in an untracked `local.properties`.

@@ -21,6 +21,64 @@ import org.json.JSONObject
 
 class MainActivity : Activity() {
     private lateinit var status: TextView
+    private lateinit var micButton: Button
+    private var micDialog: android.app.AlertDialog? = null
+    private var micRows: LinearLayout? = null
+    private var micObserver: AutoCloseable? = null
+
+    private fun renderMicrophones(snapshot: InputSnapshot) {
+        val selected = (snapshot.configured as? InputSelection.Explicit)?.identity
+        val available = snapshot.choices.firstOrNull { selected != null && it.identity == selected && it.unavailableReason == null }
+        val name = when {
+            selected == null -> "Automatic"
+            available != null -> available.input.displayName()
+            else -> MicrophoneInputs.savedName(this) + " · unavailable"
+        }
+        micButton.text = "Microphone: $name"
+        val rows = micRows ?: return
+        rows.removeAllViews()
+        fun row(title: String, enabled: Boolean = true, action: () -> Unit) {
+            rows.addView(Button(this).apply { text = title; isAllCaps = false; isEnabled = enabled; setOnClickListener { action() } })
+        }
+        fun choose(value: InputSelection) {
+            try { MicrophoneInputs.save(this, value); micDialog?.dismiss() }
+            catch (e: RouteFailure) { toast(e.message ?: "Microphone unavailable") }
+        }
+        row(if (selected == null) "✓ Automatic" else "Automatic") { choose(InputSelection.Automatic) }
+        if (selected != null && available == null) row("✓ $name", false) {}
+        for (choice in snapshot.choices.sortedByDescending { it.input.builtIn }) {
+            val id = choice.identity
+            val prefix = if (selected != null && selected == id) "✓ " else ""
+            row(prefix + choice.input.displayName() + (choice.unavailableReason?.let { " · $it" } ?: ""), id != null && choice.unavailableReason == null) {
+                if (id != null) choose(InputSelection.Explicit(id))
+            }
+        }
+        if (snapshot.bluetoothPermissionNeeded) row("Allow nearby devices to see Bluetooth microphones") {
+            requestPermissions(arrayOf(MicrophoneInputs.bluetoothPermission), 42)
+        }
+        rows.addView(TextView(this).apply { text = snapshot.bluetoothRoutingNotice })
+        row("Bluetooth settings") { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+    }
+
+    private fun pickMicrophone() {
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,12,32,12) }
+        micRows = rows
+        renderMicrophones(MicrophoneInputs.snapshot(this))
+        micDialog = android.app.AlertDialog.Builder(this).setTitle("Microphone")
+            .setMessage("Automatic follows Android. With a specific microphone selected, dictation stops if the route changes.")
+            .setView(ScrollView(this).apply { addView(rows) }).setNegativeButton("Close", null).create()
+        micDialog?.setOnDismissListener { micRows = null; micDialog = null }
+        micDialog?.show()
+    }
+    override fun onStart() {
+        super.onStart()
+        micObserver = MicrophoneInputs.observe(this, ::renderMicrophones)
+    }
+    override fun onStop() { micObserver?.close(); micObserver = null; super.onStop() }
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code == 42) renderMicrophones(MicrophoneInputs.snapshot(this))
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
@@ -39,6 +97,8 @@ class MainActivity : Activity() {
         button("1 · Allow microphone") { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.POST_NOTIFICATIONS),1) }
         button("2 · Allow floating bubble") { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:$packageName"))) }
         button("3 · Enable Private Flow accessibility") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        micButton = Button(this).apply { isAllCaps = false; text = "Microphone"; setOnClickListener { pickMicrophone() } }
+        body.addView(micButton)
         label("Bubble appearance",22f)
         val appearance=getSharedPreferences("appearance",MODE_PRIVATE)
         val preview=object:View(this) {

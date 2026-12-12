@@ -25,7 +25,7 @@ This is an independent implementation, not a patched Wispr APK. The bubble's col
 
 ## Choose a microphone
 
-Open **Private Flow → Microphone** and select your earbuds. Grant Nearby devices permission if prompted. Automatic follows Android; an explicit choice is remembered and dictation stops rather than falling back when the selected route cannot be verified. Android does not offer every connected headset: if earbuds are missing while the car is active, select the earbuds in Android Bluetooth settings or disconnect the car, then retry. See [the API and safety notes](docs/microphone-routing.md) for permission handling, device identity limits, and Bluetooth input/output coupling.
+Open **Private Flow → Microphone** to add microphones in preference order, then move them up/down or remove them. The first available, usable microphone wins; Android Automatic is always the final fallback (an empty list means Automatic). Disconnected preferences stay remembered. A previous explicit choice migrates to the first preference. If a route fails or disconnects, the app keeps earlier audio and tries the next option without upgrading again during that dictation. Settings and the recording notification distinguish the preference being tried from the actual microphone in use. Grant Nearby devices permission to use Bluetooth preferences; denial skips them rather than blocking dictation. Android does not offer every connected headset: if earbuds are missing while the car is active, select the earbuds in Android Bluetooth settings or disconnect the car, then retry. See [routing notes](docs/microphone-routing.md) for transition gaps, device identity limits, and Bluetooth input/output coupling.
 
 ## Build
 

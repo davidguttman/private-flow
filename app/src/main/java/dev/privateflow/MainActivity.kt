@@ -27,36 +27,63 @@ class MainActivity : Activity() {
     private var micObserver: AutoCloseable? = null
 
     private fun renderMicrophones(snapshot: InputSnapshot) {
-        val selected = (snapshot.configured as? InputSelection.Explicit)?.identity
-        val available = snapshot.choices.firstOrNull { selected != null && it.identity == selected && it.unavailableReason == null }
-        val name = when {
-            selected == null -> "Automatic"
-            available != null -> available.input.displayName()
-            else -> MicrophoneInputs.savedName(this) + " · unavailable"
-        }
-        micButton.text = "Microphone: $name"
+        val preferences = snapshot.configured
+        val name = preferences.firstOrNull()?.displayName() ?: "Android Automatic"
+        micButton.text = "Microphone preference: $name" + if (preferences.isNotEmpty()) " → fallback" else ""
         val rows = micRows ?: return
         rows.removeAllViews()
+        fun label(title: String) { rows.addView(TextView(this).apply { text = title; setPadding(0, 12, 0, 12) }) }
         fun row(title: String, enabled: Boolean = true, action: () -> Unit) {
             rows.addView(Button(this).apply { text = title; isAllCaps = false; isEnabled = enabled; setOnClickListener { action() } })
         }
-        fun choose(value: InputSelection) {
-            try { MicrophoneInputs.save(this, value); micDialog?.dismiss() }
-            catch (e: RouteFailure) { toast(e.message ?: "Microphone unavailable") }
+        fun save(values: List<InputPreference>) { MicrophoneInputs.save(this, values) }
+        val capture = snapshot.capture
+        label(capture.detail ?: when (capture.phase) {
+            "idle" -> "Not recording. Preferences apply to the next dictation."
+            "failed" -> capture.error ?: "Recording unavailable"
+            "cancelled" -> "Recording cancelled"
+            else -> capture.phase.replaceFirstChar { it.uppercase() } +
+                (capture.actual?.let { " · Last used: " + it.displayName() } ?: "")
+        })
+        label("Preference order — first usable microphone wins")
+        preferences.forEachIndexed { index, pref ->
+            val matches = snapshot.choices.filter { it.identity == pref.identity }
+            val reason = when {
+                MicrophoneInputs.bluetooth(pref.identity.type) && snapshot.bluetoothPermissionNeeded -> "Nearby devices permission needed; skipped for now"
+                matches.isEmpty() -> "Disconnected or not offered by Android; remembered"
+                matches.size != 1 -> "Ambiguous identity; skipped for now"
+                else -> matches.single().unavailableReason ?: "Available"
+            }
+            label("${index + 1}. ${pref.displayName()} · $reason")
+            val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            fun control(title: String, enabled: Boolean = true, action: () -> Unit) {
+                controls.addView(Button(this).apply {
+                    text = title; isAllCaps = false; isEnabled = enabled
+                    contentDescription = "$title ${pref.displayName()}"
+                    setOnClickListener { action() }
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            control("Move up", index > 0) { save(PreferenceOrder.move(preferences, index, -1)) }
+            control("Move down", index < preferences.lastIndex) { save(PreferenceOrder.move(preferences, index, 1)) }
+            control("Remove") { save(PreferenceOrder.remove(preferences, pref.identity)) }
+            rows.addView(controls)
         }
-        row(if (selected == null) "✓ Automatic" else "Automatic") { choose(InputSelection.Automatic) }
-        if (selected != null && available == null) row("✓ $name", false) {}
+        label("${preferences.size + 1}. Android Automatic — always the final fallback. Android chooses the input.")
+        if (preferences.isNotEmpty()) row("Use only Automatic (clear preferences)") { save(emptyList()) }
+        label("Add a microphone preference")
         for (choice in snapshot.choices.sortedByDescending { it.input.builtIn }) {
             val id = choice.identity
-            val prefix = if (selected != null && selected == id) "✓ " else ""
-            row(prefix + choice.input.displayName() + (choice.unavailableReason?.let { " · $it" } ?: ""), id != null && choice.unavailableReason == null) {
-                if (id != null) choose(InputSelection.Explicit(id))
+            if (preferences.any { it.identity == id }) continue
+            row("Add: " + choice.input.displayName() + (choice.unavailableReason?.let { " · $it" } ?: ""), id != null && choice.unavailableReason == null) {
+                try { if (id != null) MicrophoneInputs.add(this, id) }
+                catch (e: RouteFailure) { toast(e.message ?: "Microphone unavailable") }
             }
         }
         if (snapshot.bluetoothPermissionNeeded) row("Allow nearby devices to see Bluetooth microphones") {
             requestPermissions(arrayOf(MicrophoneInputs.bluetoothPermission), 42)
         }
-        rows.addView(TextView(this).apply { text = snapshot.bluetoothRoutingNotice })
+        label(snapshot.bluetoothRoutingNotice)
+        row("Refresh microphones") { renderMicrophones(MicrophoneInputs.snapshot(this)) }
         row("Bluetooth settings") { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
     }
 
@@ -65,7 +92,7 @@ class MainActivity : Activity() {
         micRows = rows
         renderMicrophones(MicrophoneInputs.snapshot(this))
         micDialog = android.app.AlertDialog.Builder(this).setTitle("Microphone")
-            .setMessage("Automatic follows Android. With a specific microphone selected, dictation stops if the route changes.")
+            .setMessage("Try microphones from top to bottom, then Android Automatic. Missing or unusable devices are skipped. If a microphone disconnects, earlier audio is kept while the next option starts. Changes apply next time.")
             .setView(ScrollView(this).apply { addView(rows) }).setNegativeButton("Close", null).create()
         micDialog?.setOnDismissListener { micRows = null; micDialog = null }
         micDialog?.show()

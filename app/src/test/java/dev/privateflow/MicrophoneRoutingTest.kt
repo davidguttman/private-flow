@@ -79,64 +79,6 @@ class MicrophoneRoutingTest {
             assertFalse(input.copy(label = input.address).displayName().contains(input.address))
         }
     }
-    @Test fun missingSelectionNeverFallsBack() {
-        rejects { InputPolicy.resolve(InputPolicy.identity(device())!!, emptyList()) }
-    }
-    @Test fun actualRouteMustMatchAndFailureIsSticky() {
-        val guard = ExplicitRouteGuard(device())
-        guard.check(listOf(device()), 1)
-        rejects { guard.check(listOf(device()), 2) }
-        rejects { guard.check(listOf(device()), 1) }
-    }
-    @Test fun nullRouteDisconnectAndMidCaptureReconnectFail() {
-        rejects { ExplicitRouteGuard(device()).check(listOf(device()), null) }
-        rejects { ExplicitRouteGuard(device()).check(emptyList(), 1) }
-        rejects { ExplicitRouteGuard(device()).check(listOf(device(9)), 9) }
-    }
-    @Test fun callbackFailurePreventsUploadEvenAfterRecovery() {
-        val guard = ExplicitRouteGuard(device())
-        guard.invalidate("Input disconnected")
-        rejects { guard.check(listOf(device()), 1) }
-    }
-
-    @Test fun delayedNotificationAfterRouteReturnsRejectsUpload() {
-        val guard = ExplicitRouteGuard(device())
-        guard.check(listOf(device()), 1)
-        // Both callbacks from selected -> wrong -> selected arrive after recovery.
-        repeat(2) { guard.onRoutingChanged() }
-        rejects { guard.seal(listOf(device()), 1) }
-        rejects { guard.verifySealed() }
-    }
-
-    @Test fun sealedEvidenceSurvivesOurScoTeardownWithoutLiveInputEnumeration() {
-        val guard = ExplicitRouteGuard(device())
-        guard.check(listOf(device()), 1)
-        guard.seal(listOf(device()), 1)
-        // stop/clearCommunicationDevice removes SCO and may deliver already-queued callbacks.
-        guard.invalidate("SCO source removed after intentional teardown")
-        guard.verifySealed()
-        guard.verifySealed() // Both pre-WAV and immediately-before-network checks use the proof.
-        rejects { guard.check(emptyList(), null) } // Cannot resume capture on sealed evidence.
-    }
-    @Test fun captureRouteLossCannotBeSealedEvenAfterRecovery() {
-        val guard = ExplicitRouteGuard(device())
-        guard.check(listOf(device()), 1)
-        guard.invalidate("Actual capture route lost")
-        rejects { guard.seal(listOf(device()), 1) }
-        rejects { guard.verifySealed() }
-    }
-    @Test fun sealingRequiresActualSourceAndDoesNotAuthorizeUnsealedCapture() {
-        rejects { ExplicitRouteGuard(device()).verifySealed() }
-        rejects { ExplicitRouteGuard(device()).seal(emptyList(), 1) }
-        rejects { ExplicitRouteGuard(device()).seal(listOf(device()), 2) }
-        rejects { ExplicitRouteGuard(device()).seal(listOf(device(9)), 9) }
-    }
-    @Test fun sourceAppearingDoesNotAuthorizeWrongActualRecorderRoute() {
-        var clock = 0L
-        val input = acquireRecordingInput(InputPolicy.identity(device())!!, {}, { listOf(device()) },
-            { false }, { clock }, { clock += it })
-        rejects { ExplicitRouteGuard(input).check(listOf(input), 2) }
-    }
     @Test fun activationAndSourceWaitShareOneDeadline() {
         var clock = 0L
         rejects { acquireRecordingInput(InputPolicy.identity(device())!!, { clock += 20 }, { emptyList() },
@@ -250,6 +192,65 @@ class MicrophoneRoutingTest {
         override fun requirePermission() = Unit
         override fun request(id: Int) = true
         override fun clear() = Unit
+    }
+    private class DelayedRelease : CommunicationRouting {
+        var clock = 0L
+        var callAt = Long.MAX_VALUE
+        var releaseDelay = 30L
+        var accept = true
+        val writes = mutableListOf<Int>()
+        val requests = mutableListOf<Int>()
+        private var normalAt = 0L
+        override var mode: Int
+            get() = when {
+                clock >= callAt -> 2
+                clock < normalAt -> 3
+                else -> 0
+            }
+            set(value) {
+                writes += value
+                normalAt = if (value == 0) clock + releaseDelay else Long.MAX_VALUE
+            }
+        override val deviceId: Int? = null
+        override fun requirePermission() = Unit
+        override fun request(id: Int): Boolean { requests += id; return accept }
+        override fun clear() = Unit
+        fun lease(stopAt: Long = Long.MAX_VALUE) =
+            CommunicationLease(this, 0, 3, { clock >= stopAt }, { clock }, { clock += it })
+    }
+    @Test fun nextBluetoothLeaseCanAcquireAfterDelayedReleaseEvenOnRejectedRequest() {
+        for (accepted in listOf(true, false)) {
+            val fake = DelayedRelease()
+            fake.accept = accepted
+            fake.lease().use { if (accepted) it.acquire(7) else rejects { it.acquire(7) } }
+            fake.accept = true
+            fake.lease().use {
+                it.acquire(8)
+                assertEquals(30L, fake.clock)
+                assertEquals(listOf(7, 8), fake.requests)
+            }
+            assertEquals(listOf(3, 0, 3, 0), fake.writes)
+        }
+    }
+    @Test fun interveningCallEndsReleaseWaitAndBlocksNextBluetoothLease() {
+        val fake = DelayedRelease()
+        fake.callAt = 10
+        fake.lease().use { it.acquire(7) }
+        rejects { fake.lease().acquire(8) }
+        assertEquals(10L, fake.clock)
+        assertEquals(2, fake.mode)
+        assertEquals(listOf(3, 0), fake.writes)
+        assertEquals(listOf(7), fake.requests)
+    }
+    @Test fun releaseWaitIsBoundedAndStopNeverPreventsModeCleanup() {
+        for (stopAt in listOf(0L, 10L, Long.MAX_VALUE)) {
+            val fake = DelayedRelease()
+            fake.releaseDelay = 1000
+            fake.lease(stopAt).use { it.acquire(7) }
+            assertEquals(minOf(stopAt, 250L), fake.clock)
+            rejects { fake.lease().acquire(8) }
+            assertEquals(listOf(3, 0), fake.writes)
+        }
     }
     @Test fun interruptionReleasesOwnModeWithoutChangingOtherCall() {
         val fake = OwnedModeFake()

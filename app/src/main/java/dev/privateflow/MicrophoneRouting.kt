@@ -10,10 +10,6 @@ data class RecordingInput(
     val builtIn: Boolean,
     val bluetooth: Boolean,
 )
-sealed interface InputSelection {
-    data object Automatic : InputSelection
-    data class Explicit(val identity: InputIdentity) : InputSelection
-}
 class RouteFailure(message: String) : IllegalStateException(message)
 
 /** A disabled choice is still visible: never substitute an address-less device by its name. */
@@ -81,36 +77,6 @@ object InputPolicy {
     }
 }
 
-/** A single capture may NOT reconnect/fall back, even to the same saved identity. */
-class ExplicitRouteGuard(private val selected: RecordingInput) {
-    @Volatile private var failure: String? = null
-    private var sealedActualId: Int? = null
-    @Synchronized fun invalidate(reason: String) {
-        // No more audio is retained after seal. Route changes caused by stop/clear are teardown,
-        // not evidence that the already-verified capture used the wrong microphone.
-        if (sealedActualId == null && failure == null) failure = reason
-    }
-    fun onRoutingChanged() = invalidate("Microphone routing changed. Audio was discarded; try again.")
-    @Synchronized fun seal(inputs: List<RecordingInput>, actualId: Int?) {
-        check(inputs, actualId)
-        sealedActualId = actualId
-    }
-    @Synchronized fun verifySealed() {
-        failure?.let { throw RouteFailure(it) }
-        if (sealedActualId != selected.id) throw RouteFailure("Microphone capture was not verified")
-    }
-    @Synchronized fun check(inputs: List<RecordingInput>, actualId: Int?) {
-        if (sealedActualId != null) throw RouteFailure("Microphone capture is already sealed")
-        failure?.let { throw RouteFailure(it) }
-        val identity = InputPolicy.identity(selected)
-        val resolved = identity?.let { runCatching { InputPolicy.resolve(it, inputs) }.getOrNull() }
-        if (resolved?.id != selected.id || actualId != selected.id) {
-            invalidate("Selected microphone route was lost. Audio was discarded; reconnect and try again.")
-        }
-        failure?.let { throw RouteFailure(it) }
-    }
-}
-
 /** Android's clearCommunicationDevice releases this app's request, not a global default. */
 interface CommunicationRouting {
     var mode: Int
@@ -124,6 +90,9 @@ class CommunicationLease(
     private val routing: CommunicationRouting,
     private val normalMode: Int,
     private val communicationMode: Int,
+    private val stopped: () -> Boolean = { false },
+    private val now: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val pause: (Long) -> Unit = Thread::sleep,
 ) : AutoCloseable {
     private var ownsMode = false
     private var ownsRequest = false
@@ -157,6 +126,14 @@ class CommunicationLease(
                 // MODE_NORMAL removes OUR PID's mode request, even if a call currently wins
                 // or our asynchronous communication mode has not become effective yet.
                 routing.mode = normalMode
+                // Android can still report our old mode to the next ranked Bluetooth
+                // attempt. Observe only: never reassert NORMAL over another session.
+                val deadline = now() + 250
+                while (!stopped() && now() < deadline && routing.mode == communicationMode) {
+                    val remaining = deadline - now()
+                    if (remaining <= 0) break
+                    pause(minOf(10L, remaining))
+                }
             }
         }
     }
@@ -186,7 +163,7 @@ fun acquireRecordingInput(
 ): RecordingInput {
     val deadline = now() + timeoutMs
     if (cancelled()) throw RouteFailure("Microphone acquisition cancelled")
-    if (now() >= deadline) throw RouteFailure("Selected microphone did not become active. Audio was discarded.")
+    if (now() >= deadline) throw RouteFailure("Preferred microphone did not become active.")
     activate()
     var input: RecordingInput? = null
     awaitInputRoute(ready = {
@@ -209,10 +186,10 @@ fun awaitInputRoute(
     val deadline = now() + timeoutMs
     while (true) {
         if (cancelled()) throw RouteFailure("Microphone acquisition cancelled")
-        if (now() >= deadline) throw RouteFailure("Selected microphone did not become active. Audio was discarded.")
+        if (now() >= deadline) throw RouteFailure("Preferred microphone did not become active.")
         if (ready()) {
             if (cancelled()) throw RouteFailure("Microphone acquisition cancelled")
-            if (now() >= deadline) throw RouteFailure("Selected microphone did not become active. Audio was discarded.")
+            if (now() >= deadline) throw RouteFailure("Preferred microphone did not become active.")
             return
         }
         pause(minOf(10L, (deadline - now()).coerceAtLeast(1)))

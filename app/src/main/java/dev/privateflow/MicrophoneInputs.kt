@@ -6,17 +6,13 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.media.*
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
-import android.os.SystemClock
 import java.util.concurrent.CopyOnWriteArraySet
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-data class InputCaptureStatus(val phase: String = "idle", val actual: RecordingInput? = null, val error: String? = null)
+data class InputCaptureStatus(val phase: String = "idle", val actual: RecordingInput? = null, val error: String? = null, val detail: String? = null)
 data class InputSnapshot(
-    val configured: InputSelection,
+    val configured: List<InputPreference>,
     val choices: List<InputChoice>,
     val bluetoothPermissionNeeded: Boolean,
     val capture: InputCaptureStatus,
@@ -31,28 +27,25 @@ object MicrophoneInputs {
     @Volatile private var captureStatus = InputCaptureStatus()
     private fun prefs(context: Context) = context.getSharedPreferences("microphone_input", Context.MODE_PRIVATE)
     fun hasBluetoothPermission(context: Context) = context.checkSelfPermission(bluetoothPermission) == PackageManager.PERMISSION_GRANTED
-    fun configured(context: Context): InputSelection {
+    @Synchronized fun configured(context: Context): List<InputPreference> {
         val prefs = prefs(context)
-        if (!prefs.getBoolean("explicit", false)) return InputSelection.Automatic
-        // A damaged saved selection must fail closed, never turn into Automatic.
-        return InputSelection.Explicit(InputIdentity(prefs.getInt("type", -1), prefs.getString("address", "") ?: ""))
+        val legacy = if (prefs.getBoolean("explicit", false)) InputPreference(
+            InputIdentity(prefs.getInt("type", -1), prefs.getString("address", "") ?: ""),
+            prefs.getString("label", null) ?: "Remembered microphone",
+        ) else null
+        val values = PreferenceOrder.decode(prefs.getString("order_v1", null), legacy)
+        if (!prefs.contains("order_v1")) save(context, values)
+        return values
     }
-    fun save(context: Context, selection: InputSelection) {
-        val choice = if (selection is InputSelection.Explicit) {
-            requireBluetoothIfNeeded(context, selection.identity.type)
-            resolveSelectable(context, selection.identity)
-        } else null
-        val edit = prefs(context).edit()
-        when (selection) {
-            InputSelection.Automatic -> edit.clear()
-            is InputSelection.Explicit -> edit.putBoolean("explicit", true).putString("label", choice?.baseName()).putInt("type", selection.identity.type).putString("address", selection.identity.address)
-        }
-        // Immediate memory update; the selection is snapshotted when a capture starts.
-        edit.apply()
+    @Synchronized fun save(context: Context, preferences: List<InputPreference>) {
+        // Preserve remembered disconnected entries; only adding a new entry needs live eligibility.
+        prefs(context).edit().putString("order_v1", PreferenceOrder.encode(preferences))
+            .remove("explicit").remove("type").remove("address").remove("label").apply()
     }
-    fun savedName(context: Context): String {
-        val identity = (configured(context) as? InputSelection.Explicit)?.identity
-        return inputDisplayName(prefs(context).getString("label", null) ?: "Selected microphone", identity)
+    @Synchronized fun add(context: Context, identity: InputIdentity) {
+        requireBluetoothIfNeeded(context, identity.type)
+        val choice = resolveSelectable(context, identity)
+        save(context, PreferenceOrder.add(configured(context), InputPreference(identity, choice.baseName())))
     }
     internal fun bluetooth(type: Int) = type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLE_HEADSET
     internal fun requireBluetoothIfNeeded(context: Context, type: Int) {
@@ -81,7 +74,9 @@ object MicrophoneInputs {
         if (!hasBluetoothPermission(context)) emptyList() else
             context.getSystemService(AudioManager::class.java).availableCommunicationDevices.filter { bluetooth(it.type) }
     private fun choices(context: Context, permissionNeeded: Boolean) = InputPolicy.choices(
-        inputs(context), communicationDevices(context).map { describeSafely(context, it) }, permissionNeeded,
+        runCatching { inputs(context) }.getOrDefault(emptyList()),
+        runCatching { communicationDevices(context).map { describeSafely(context, it) } }.getOrDefault(emptyList()),
+        permissionNeeded,
     )
     internal fun resolveSelectable(context: Context, identity: InputIdentity): RecordingInput {
         val choices = choices(context, !hasBluetoothPermission(context))
@@ -118,184 +113,5 @@ object MicrophoneInputs {
     internal fun report(status: InputCaptureStatus) {
         captureStatus = status
         observers.forEach { it() }
-    }
-}
-
-/** One capture owns this adapter. Automatic never changes communication routing or mode. */
-internal class AndroidInputRoute(private val context: Context) : AutoCloseable {
-    private val manager = context.getSystemService(AudioManager::class.java)
-    val selection = MicrophoneInputs.configured(context)
-    private var selected: RecordingInput? = null
-    private var guard: ExplicitRouteGuard? = null
-    private var mic: AudioRecord? = null
-    private var lease: CommunicationLease? = null
-    private var communicationId: Int? = null
-    private var acquisitionDeadline = 0L
-    private val thread = HandlerThread("microphone-route")
-    private var handler: Handler? = null
-    @Volatile private var armed = false
-    private var closed = false
-    private var verified = false
-    private var capturing = false
-    private var lastActual: RecordingInput? = null
-    private var registeredDevices = false
-    private var registeredRoute = false
-    private var registeredCommunication = false
-    private val devicesCallback = object : AudioDeviceCallback() {
-        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
-            if (removedDevices.any { it.id == selected?.id || it.id == communicationId })
-                guard?.invalidate("Selected microphone disconnected. Audio was discarded.")
-        }
-    }
-    private val routingListener = AudioRouting.OnRoutingChangedListener {
-        // The event doesn't carry the historical route: a switch away and back is ambiguous.
-        if (armed) guard?.onRoutingChanged()
-    }
-    private val communicationListener = AudioManager.OnCommunicationDeviceChangedListener {
-        if (armed && it?.id != communicationId) guard?.invalidate("Bluetooth communication route changed. Audio was discarded.")
-    }
-    val audioSource: Int get() = if ((selection as? InputSelection.Explicit)?.identity?.type?.let { MicrophoneInputs.bluetooth(it) } == true)
-        MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
-
-    fun prepare(cancelled: () -> Boolean) {
-        MicrophoneInputs.report(InputCaptureStatus("acquiring"))
-        if (cancelled()) throw RouteFailure("Microphone acquisition cancelled")
-        val explicit = selection as? InputSelection.Explicit ?: return
-        acquisitionDeadline = SystemClock.elapsedRealtime() + 3000
-        MicrophoneInputs.requireBluetoothIfNeeded(context, explicit.identity.type)
-        val choice = MicrophoneInputs.resolveSelectable(context, explicit.identity)
-        thread.start(); handler = Handler(thread.looper)
-        manager.registerAudioDeviceCallback(devicesCallback, handler); registeredDevices = true
-        val target = if (choice.bluetooth) {
-            // Available communication endpoints need not already have a recording source.
-            // AOSP may expose only the active HFP device, not every connected headset.
-            val candidates = MicrophoneInputs.communicationDevices(context).filter {
-                InputPolicy.identity(MicrophoneInputs.describe(it)) == explicit.identity
-            }
-            if (candidates.size != 1) throw RouteFailure(
-                "No unique Bluetooth communication route is available. " + MicrophoneInputs.bluetoothRoutingNotice,
-            )
-            val communication = candidates.single()
-            communicationId = communication.id
-            val routing = object : CommunicationRouting {
-                override var mode: Int
-                    get() = manager.mode
-                    set(value) { manager.mode = value }
-                override val deviceId: Int? get() = manager.communicationDevice?.id
-                override fun requirePermission() = MicrophoneInputs.requireBluetoothIfNeeded(context, choice.type)
-                override fun request(id: Int) = manager.setCommunicationDevice(communication)
-                override fun clear() = manager.clearCommunicationDevice()
-            }
-            lease = CommunicationLease(routing, AudioManager.MODE_NORMAL, AudioManager.MODE_IN_COMMUNICATION)
-            manager.addOnCommunicationDeviceChangedListener({ task -> handler!!.post(task) }, communicationListener)
-            registeredCommunication = true
-            acquireRecordingInput(explicit.identity, activate = { lease!!.acquire(communication.id) }, inputs = {
-                MicrophoneInputs.requireBluetoothIfNeeded(context, choice.type)
-                MicrophoneInputs.inputs(context)
-            }, cancelled = cancelled, now = SystemClock::elapsedRealtime, pause = Thread::sleep,
-                timeoutMs = acquisitionTimeRemaining())
-        } else {
-            InputPolicy.resolve(explicit.identity, MicrophoneInputs.inputs(context))
-        }
-        selected = target; guard = ExplicitRouteGuard(target)
-    }
-    private fun acquisitionTimeRemaining() = (acquisitionDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)
-
-    fun start(recorder: AudioRecord, cancelled: () -> Boolean, bufferSize: Int) {
-        mic = recorder
-        selected?.let { target ->
-            val device = MicrophoneInputs.devices(context).singleOrNull { it.id == target.id }
-                ?: throw RouteFailure("Selected microphone disconnected before recording.")
-            if (!recorder.setPreferredDevice(device)) throw RouteFailure("Android rejected the preferred microphone.")
-            recorder.addOnRoutingChangedListener(routingListener, handler); registeredRoute = true
-        }
-        if (cancelled()) throw RouteFailure("Microphone acquisition cancelled")
-        recorder.startRecording()
-        if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw RouteFailure("Microphone did not start recording")
-        if (selected != null) {
-            val discard = ByteArray(bufferSize)
-            awaitInputRoute(ready = {
-                MicrophoneInputs.requireBluetoothIfNeeded(context, selected!!.type)
-                // Throw on removal/ambiguity immediately; only initial route mismatch may settle.
-                guard!!.check(MicrophoneInputs.inputs(context), selected!!.id)
-                val routeWasReady = recorder.routedDevice?.id == selected!!.id && communicationReady()
-                val drained = discardPendingInput(
-                    { recorder.read(discard, 0, discard.size, AudioRecord.READ_NON_BLOCKING) }, cancelled,
-                )
-                routeWasReady && recorder.routedDevice?.id == selected!!.id && communicationReady() && drained
-            }, cancelled = cancelled, now = SystemClock::elapsedRealtime, pause = Thread::sleep, timeoutMs = acquisitionTimeRemaining())
-            drainCallbacks()
-            verifyActive()
-            armed = true
-            verifyActive()
-            // Discard anything buffered before monitoring was armed, including callback-drain time.
-            if (!discardPendingInput({ recorder.read(discard, 0, discard.size, AudioRecord.READ_NON_BLOCKING) }, cancelled))
-                throw RouteFailure("Could not drain startup audio safely. Audio was discarded.")
-            verifyActive()
-        } else {
-            lastActual = recorder.routedDevice?.let { MicrophoneInputs.describeSafely(context, it) }
-        }
-        capturing = true
-        MicrophoneInputs.report(InputCaptureStatus("recording", lastActual))
-    }
-    private fun communicationReady() = communicationId == null ||
-        (manager.communicationDevice?.id == communicationId && manager.mode == AudioManager.MODE_IN_COMMUNICATION)
-
-    /** Call both before and after EVERY read; a failed post-read check discards the entire capture. */
-    fun verifyActive() {
-        val recorder = mic ?: throw RouteFailure("Recorder unavailable")
-        val actual = recorder.routedDevice
-        selected?.let {
-            MicrophoneInputs.requireBluetoothIfNeeded(context, it.type)
-            if (!communicationReady()) guard!!.invalidate("Bluetooth route or audio mode changed. Audio was discarded.")
-            guard!!.check(MicrophoneInputs.inputs(context), actual?.id)
-        }
-        val observed = actual?.let { MicrophoneInputs.describeSafely(context, it) }
-        if (capturing && observed != lastActual) MicrophoneInputs.report(InputCaptureStatus("recording", observed))
-        lastActual = observed
-    }
-    private fun drainCallbacks() {
-        val callbackHandler = handler ?: return
-        val latch = CountDownLatch(1)
-        if (!callbackHandler.post { latch.countDown() } || !latch.await(500, TimeUnit.MILLISECONDS))
-            throw RouteFailure("Could not verify microphone route events. Audio was discarded.")
-    }
-    /** Seal while still recording, then close BEFORE networking. */
-    fun seal() {
-        verifyActive(); drainCallbacks(); verifyActive()
-        guard?.seal(MicrophoneInputs.inputs(context), mic?.routedDevice?.id)
-        verified = true
-        armed = false
-    }
-    /** After stop/release we validate the sealed actual route, not a fictional live recorder route. */
-    fun verifyBeforeUpload() {
-        if (!verified) throw RouteFailure("Microphone capture was not verified")
-        selected?.let {
-            MicrophoneInputs.requireBluetoothIfNeeded(context, it.type)
-            // clearCommunicationDevice may legitimately remove the SCO source. Do not require
-            // current availability after teardown; validate the sealed capture, not a new route.
-            guard!!.verifySealed()
-        }
-    }
-    fun reportTranscribing() = MicrophoneInputs.report(InputCaptureStatus("transcribing", lastActual))
-    fun reportFinished() = MicrophoneInputs.report(InputCaptureStatus("finished", lastActual))
-    fun reportFailure(message: String) = MicrophoneInputs.report(InputCaptureStatus("failed", lastActual, message))
-    override fun close() {
-        if (closed) return
-        closed = true; armed = false; capturing = false
-        // Each cleanup is independent: one framework exception must not skip routing release.
-        try {
-            if (registeredRoute) mic?.removeOnRoutingChangedListener(routingListener)
-        } finally {
-            try {
-                if (registeredDevices) manager.unregisterAudioDeviceCallback(devicesCallback)
-            } finally {
-                try {
-                    if (registeredCommunication) manager.removeOnCommunicationDeviceChangedListener(communicationListener)
-                } finally {
-                    try { lease?.close() } finally { if (handler != null) thread.quitSafely() }
-                }
-            }
-        }
     }
 }

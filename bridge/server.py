@@ -12,9 +12,11 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from voxtype_settings import default_config_path, read_settings, apply_text_settings, SettingsError
@@ -34,6 +36,75 @@ def clean_pause_ellipses(text):
         return " "
     return _PAUSE_ELLIPSES.sub(replacement, text)
 
+PAIRING_SECONDS = 900
+
+def write_private(path, text):
+    temporary = path.with_name(path.name + '.tmp')
+    temporary.write_text(text)
+    os.chmod(temporary, 0o600)
+    temporary.replace(path)
+
+def new_pairing_code(state_dir):
+    """Issue a fresh single-use code, replacing any previous one. Shared through the
+    state directory so `server.py pair` can rotate it without restarting the bridge."""
+    state_dir = Path(state_dir)
+    state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    code = secrets.token_hex(4)
+    write_private(state_dir / 'pairing.json', json.dumps({'code': code, 'expires': time.time() + PAIRING_SECONDS}))
+    (state_dir / 'pairing-code').unlink(missing_ok=True)  # pre-0.6 location
+    return code
+
+def read_pairing_code(state_dir):
+    try:
+        data = json.loads((Path(state_dir) / 'pairing.json').read_text())
+        if isinstance(data.get('code'), str) and float(data.get('expires', 0)) > time.time():
+            return data['code']
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return None
+
+def clear_pairing_code(state_dir):
+    (Path(state_dir) / 'pairing.json').unlink(missing_ok=True)
+
+def pairing_link(endpoint, code):
+    return 'privateflow://pair?' + urllib.parse.urlencode({'url': endpoint, 'code': code})
+
+def render_qr(text, light_terminal=False):
+    """Terminal QR using half-block characters (two modules per character row)."""
+    from qrcodegen import QrCode
+    qr = QrCode.encode_text(text, QrCode.Ecc.MEDIUM)
+    border = 2
+    size = qr.get_size()
+    dark = lambda x, y: 0 <= x < size and 0 <= y < size and qr.get_module(x, y)
+    lines = []
+    for y in range(-border, size + border, 2):
+        row = ''
+        for x in range(-border, size + border):
+            top, bottom = dark(x, y) != light_terminal, dark(x, y + 1) != light_terminal
+            # Light-on-dark terminals are the norm; draw light modules so scanners see dark-on-light.
+            row += {(False, False): '\u2588', (True, False): '\u2584', (False, True): '\u2580', (True, True): ' '}[(top, bottom)]
+        lines.append(row)
+    return '\n'.join(lines)
+
+def pair_command(argv):
+    parser = argparse.ArgumentParser(prog='server.py pair', description='Show a QR code to pair a phone with the running bridge.')
+    parser.add_argument('--state-dir', default=str(Path.home()/'.local/share/private-flow'))
+    parser.add_argument('--no-qr', action='store_true', help='Print only the address and code')
+    parser.add_argument('--light-terminal', action='store_true', help='Use if your terminal has a light background')
+    args = parser.parse_args(argv)
+    state_dir = Path(args.state_dir)
+    try:
+        endpoint = (state_dir / 'endpoint').read_text().strip()
+    except OSError:
+        parser.exit(1, 'The bridge has not started yet. Start it first (see README), then run this again.\n')
+    code = new_pairing_code(state_dir)
+    if not args.no_qr:
+        print(render_qr(pairing_link(endpoint, code), args.light_terminal))
+        print()
+    print('Open Private Flow on your phone and tap "Scan QR code".')
+    print(f'Or enter it by hand:  address {endpoint}   code {code}')
+    print('Single use, expires in 15 minutes. Run this again for a new code.')
+
 class BridgeServer(ThreadingHTTPServer):
     daemon_threads = True
     def __init__(self, address, state_dir, config=None):
@@ -42,11 +113,7 @@ class BridgeServer(ThreadingHTTPServer):
         os.chmod(self.state_dir, 0o700)
         self.tokens_file = self.state_dir / 'devices.json'
         self.tokens = json.loads(self.tokens_file.read_text()) if self.tokens_file.exists() else []
-        self.pair_code = secrets.token_hex(4)
-        self.pair_until = time.monotonic() + 900
-        pairing_file = self.state_dir / 'pairing-code'
-        pairing_file.write_text(self.pair_code)
-        os.chmod(pairing_file, 0o600)
+        self.pair_code = new_pairing_code(self.state_dir)
         self.pair_attempts = {}
         self.lock = threading.Lock()
         self.transcription = threading.BoundedSemaphore(1)
@@ -55,8 +122,12 @@ class BridgeServer(ThreadingHTTPServer):
         if not self.voxtype:
             raise RuntimeError('voxtype is not installed')
         super().__init__(address, Handler)
-        print(f'Private Flow bridge: http://{address[0]}:{self.server_port}', flush=True)
+        self.endpoint = f'http://{address[0]}:{self.server_port}'
+        write_private(self.state_dir / 'endpoint', self.endpoint)
+        print(f'Private Flow bridge: {self.endpoint}', flush=True)
         print(f'Pairing code (15 minutes, single use): {self.pair_code}', flush=True)
+        command = 'private-flow pair' if shutil.which('private-flow') else f'{sys.executable} {Path(__file__).resolve()} pair'
+        print(f'To pair a phone with a QR code, run: {command}', flush=True)
 
     def authorize(self, token):
         digest = hashlib.sha256(token.encode()).hexdigest()
@@ -181,7 +252,8 @@ class Handler(BaseHTTPRequestHandler):
             self.server.pair_attempts[address] = history
             if len(history) > 5:
                 return self.reply(429, {'error': 'Too many pairing attempts. Wait one minute.'})
-            if now > self.server.pair_until or not self.server.pair_code or not hmac.compare_digest(code, self.server.pair_code):
+            current = read_pairing_code(self.server.state_dir)
+            if not current or not hmac.compare_digest(code.strip().lower(), current):
                 return self.reply(403, {'error': 'Pairing code expired or incorrect'})
             token = secrets.token_urlsafe(32)
             self.server.tokens.append(hashlib.sha256(token.encode()).hexdigest())
@@ -190,10 +262,13 @@ class Handler(BaseHTTPRequestHandler):
             os.chmod(temporary, 0o600)
             temporary.replace(self.server.tokens_file)
             self.server.pair_code = ''
-            (self.server.state_dir / 'pairing-code').unlink(missing_ok=True)
+            clear_pairing_code(self.server.state_dir)
         self.reply(200, {'token': token})
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['pair']:
+        pair_command(sys.argv[2:])
+        sys.exit(0)
     parser = argparse.ArgumentParser()
     parser.add_argument('--bind', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=8767)

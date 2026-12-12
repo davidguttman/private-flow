@@ -63,15 +63,19 @@ with tempfile.TemporaryDirectory() as state:
         server=BridgeServer(('127.0.0.1',8768),state,str(ROOT/'bridge/testdata/voxtype.toml'))
     threading.Thread(target=server.serve_forever,daemon=True).start()
     adb('reverse','tcp:8768','tcp:8768')
-    shell('am','start','--activity-clear-top','-n','dev.privateflow/.MainActivity')
-    time.sleep(.5)
-    fields=[n for n in dump().iter('node') if n.attrib.get('class')=='android.widget.EditText']
-    tap(fields[0]);shell('input','keycombination','113','29');shell('input','text','http://127.0.0.1:8768')
-    shell('input','keyevent','4')
-    fields=[n for n in dump().iter('node') if n.attrib.get('class')=='android.widget.EditText']
-    tap(fields[1]);shell('input','text',server.pair_code);shell('input','keyevent','4')
-    click_text('Pair with computer');time.sleep(.7)
-    assert 'Paired: ✓' in ET.tostring(dump(),encoding='unicode'),'Pairing UI failed'
+    # Pair through the setup wizard's manual path (0.6.0+); QR scanning needs a physical camera.
+    shell('am','start','-n','dev.privateflow/.SetupActivity','--ei','step','1')
+    time.sleep(1)
+    if any(n.attrib.get('text')=='Pair a different computer' for n in dump().iter('node')):
+        click_text('Pair a different computer');time.sleep(.5)
+    click_text('Enter code manually');time.sleep(.5)
+    def field(desc):
+        return next(n for n in dump().iter('node') if n.attrib.get('class')=='android.widget.EditText' and n.attrib.get('content-desc')==desc)
+    tap(field('Bridge address'));shell('input','keycombination','113','29');shell('input','text','http://127.0.0.1:8768');shell('input','keyevent','4')
+    tap(field('Pairing code'));shell('input','text',server.pair_code);shell('input','keyevent','4')
+    click_text('Pair with computer');time.sleep(1.5)
+    assert any(n.attrib.get('text')=='Paired' for n in dump().iter('node')),'Pairing UI failed'
+    shell('am','start','--activity-clear-top','-n','dev.privateflow/.MainActivity');time.sleep(.5)
     if '--messages' in sys.argv:
         shell('am','start','-a','android.intent.action.SENDTO','-d','smsto:5551234568')
         time.sleep(1)

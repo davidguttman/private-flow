@@ -18,7 +18,7 @@ Android floating-bubble dictation with local Voxtype transcription on your own c
 - Every nonblank insertion ends with an ASCII space, with the cursor after it—even before existing whitespace or punctuation. Mid-sentence, only the transcript's first letter is lowercased (including names, acronyms, and “I”); field/paragraph starts and positions after `. ! ?` retain the original case. Punctuation and existing editor contents are preserved. Context is read locally from the real editing connection; unavailable context preserves case, still adding the space. Blank transcripts do nothing.
 - If the field, selection, or existing content changes, copies the transcript instead of inserting into an unexpected destination.
 - Hides in password, number, date/time, and phone-number fields.
-- Uses single-use, 15-minute pairing codes and hashed per-device bearer credentials.
+- First-run setup wizard; pairs by scanning a QR code from `private-flow pair` (or typing the address and code). Single-use, 15-minute pairing codes and hashed per-device bearer credentials.
 - No cloud fallback, analytics, transcript history, or audio persistence after the request completes.
 
 This is an independent implementation, not a patched Wispr APK. The bubble's colors, shapes, and controls use Wispr's official Android demonstration as a visual reference. Complete screen-by-screen or pixel-perfect parity is **not verified**. Local rewriting/polishing, banking-app exclusions, streaming text, and all manufacturer-specific background recovery are not implemented.
@@ -37,36 +37,57 @@ Requires JDK 17 or 21 and Android SDK platform/build tools 35. The Gradle wrappe
 
 The sideloadable APK is at `app/build/outputs/apk/debug/app-debug.apk`.
 
-## Run the bridge
+## Set up your computer
 
-Requires Python 3.11+ and an installed, configured `voxtype` that already works locally, including its configured model. No Python dependencies.
+Private Flow transcribes on a computer you own. You need:
+
+- **Linux** with **Voxtype** installed and working (`voxtype setup model` picks and downloads a model). The bridge uses your normal Voxtype settings.
+- **Python 3.11+** (no extra packages).
+- **Tailscale** signed in on both the computer and the phone, on the same tailnet.
+
+Then, from this repository:
 
 ```
-python bridge/server.py --bind YOUR_TAILSCALE_IP --port 8767
+./bridge/install.sh
+```
+
+It checks the requirements, installs a `private-flow` command in `~/.local/bin`, sets up a `private-flow-bridge` systemd user service bound only to the computer's Tailscale address, and shows a QR code. `--dry-run` prints what it would do without changing anything; `--port` changes the port (default 8767). If a hand-edited `private-flow-bridge.service` already exists, it is left untouched unless you pass `--force` (a `.bak` copy is kept).
+
+### Pair a phone
+
+1. Install the APK and open Private Flow. The setup wizard opens on first launch.
+2. On the computer, run `private-flow pair`. It prints a QR code plus the address and code in text.
+3. In the app tap **Scan QR code** (Google Play services provides the scanner, so the app never asks for camera permission). No scanner? Tap **Enter code manually**.
+4. Grant the three permissions the wizard walks through, then try a dictation.
+
+Pairing codes are single-use and expire after 15 minutes. Run `private-flow pair` again any time for a new one; it doesn't restart the bridge or affect phones that are already paired. Scanning the QR with the phone's own camera app also works: it opens Private Flow, which asks you to confirm the computer before pairing. A pairing link never pairs on its own. `private-flow pair --light-terminal` inverts the QR for light terminal themes; `--no-qr` prints text only.
+
+Android may require **Allow restricted settings** from the app-info menu before enabling accessibility for a sideloaded APK.
+
+## Run the bridge by hand
+
+Requires Python 3.11+ and an installed, configured `voxtype` that already works locally, including its configured model. No Python dependencies (QR codes use the vendored, MIT-licensed `bridge/qrcodegen.py`).
+
+```
+python3 bridge/server.py --bind YOUR_TAILSCALE_IP --port 8767
+python3 bridge/server.py pair        # in another terminal, to pair a phone
 ```
 
 By default the bridge reads `$XDG_CONFIG_HOME/voxtype/config.toml` (normally `~/.config/voxtype/config.toml`) on every request. Changes to that normal configuration apply to the next phone dictation. `--config /path/to/config.toml` is only an explicit override. The old bridge-only config is now a test fixture, not an application default.
 
 Because Voxtype 0.6.0’s file command skips its daemon text stage, the bridge applies the configured spoken punctuation, explicit replacement dictionary, and `output.post_process` command before the requested pause-ellipsis cleanup. Desktop typing, clipboard delivery, hotkeys, and pre/post-output hooks are not run on the computer; text is returned to the phone. Configured post-processing commands run as configured, so keep those commands local for private processing. Remote transcription backends are rejected rather than silently sending phone audio elsewhere.
 
-The bridge only accepts loopback or Tailscale CGNAT bind addresses. Do not expose this HTTP endpoint via public forwarding: transport encryption is provided by Tailscale. The Android app rejects ordinary unencrypted public/LAN endpoints and does not follow redirects. HTTP is allowed only for literal Tailscale CGNAT IPv4 addresses (`100.64.0.0/10`) and the local verification endpoints `127.0.0.1`, `localhost`, and `10.0.2.2`; DNS names require HTTPS.
+The bridge only accepts loopback or Tailscale CGNAT bind addresses. Do not expose this HTTP endpoint via public forwarding: transport encryption is provided by Tailscale. The Android app rejects ordinary unencrypted public/LAN endpoints and does not follow redirects. HTTP is allowed only for literal Tailscale CGNAT IPv4 addresses (`100.64.0.0/10`) and the local verification endpoints `127.0.0.1`, `localhost`, and `10.0.2.2`; DNS names require HTTPS. The same rule applies to addresses inside scanned QR codes and pairing links.
 
-The terminal displays a single-use pairing code valid for 15 minutes. In the app:
-
-1. Grant microphone, overlay, and accessibility permissions.
-2. Enter the computer's Tailscale endpoint and pairing code.
-3. Tap **Pair with computer**, then **Check connection**.
-4. Open a text field in your usual app and tap the floating bubble.
-
-Phone and computer must be on an appropriately authorized Tailscale network. Android may require **Allow restricted settings** from the app-info menu before enabling accessibility for a sideloaded APK.
-
-To invalidate all paired devices, remove the credential database at `~/.local/share/private-flow/devices.json` while the bridge is not running, then relaunch it. Restarting the bridge generates a new pairing code but preserves existing device credentials.
+Pairing state lives in `~/.local/share/private-flow/` (mode 0700): `pairing.json` (current single-use code and expiry), `endpoint` (written at startup so `pair` knows the address), and `devices.json` (hashed device credentials). To invalidate all paired devices, remove `devices.json` while the bridge is not running, then relaunch it.
 
 ## Privacy boundary
 
 Only captured audio goes to the bridge; existing editor text stays on Android. The bridge processes audio in a private RAM-backed temporary directory on Linux and removes it after completion, timeout, or failure. Cancellation prevents insertion but an already-uploaded request may finish on the computer before its temporary files are removed. The receiving app controls text after insertion; native paste / clipboard fallback follows Android clipboard handling. Tailscale may relay encrypted packets; no external service receives plaintext audio through this implementation.
 
 ## Verification
+
+`python3 -m unittest test_pairing` (run inside `bridge/`) covers QR pairing: code rotation by `pair` without a restart, single use, expiry, case-insensitive entry, private file modes, link format, and that the terminal QR (dark and light variants) decodes back to the exact link (needs `zbarimg`; skipped otherwise). `PairingLinkTest` covers the Android side of the link format and its endpoint safety rules.
 
 Run the insertion-formatting, endpoint-validation, and bubble-position preference JVM tests (no emulator required) and portable-script prerequisite tests with:
 

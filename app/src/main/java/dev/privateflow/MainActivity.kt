@@ -33,6 +33,14 @@ class MainActivity : Activity() {
     private var pairing = false
     private var pairError: String? = null
     private var showPairForm = false
+    private var showManual = false
+    private var typedUrl: String? = null
+    private var typedCode = ""
+    private fun EditText.doAfter(changed: (String) -> Unit) = addTextChangedListener(object : android.text.TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        override fun afterTextChanged(e: android.text.Editable?) { changed(e?.toString().orEmpty()) }
+    })
 
     private val connection get() = getSharedPreferences("connection", MODE_PRIVATE)
     private val paired get() = connection.contains("token")
@@ -41,6 +49,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Palette.paper; window.navigationBarColor = Palette.paper
+        if (savedInstanceState == null && !SetupActivity.isDone(this) && !(paired && micGranted() && FlowAccessibilityService.instance != null))
+            startActivity(Intent(this, SetupActivity::class.java))
         val body = ui.column().apply { setBackgroundColor(Palette.paper) }
         val scroll = ScrollView(this).apply { setBackgroundColor(Palette.paper); isFillViewport = true; isVerticalScrollBarEnabled = false; addView(body) }
         // Root keeps content out from under the status bar; the scroll clips below it.
@@ -115,7 +125,7 @@ class MainActivity : Activity() {
             Step("Microphone", "So you can talk to it", micGranted(), "Allow") { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS), 1) },
             Step("Floating bubble", "Shows beside text fields", Settings.canDrawOverlays(this@MainActivity), "Allow") { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) },
             Step("Accessibility", "Puts your words at the cursor", FlowAccessibilityService.instance != null, "Turn on") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
-            Step("Pair computer", if (paired) "Connected to your bridge" else "Finish below", paired, "Pair") { connectionCard.requestFocus(); connectionCard.parent.requestChildFocus(connectionCard, connectionCard) },
+            Step("Pair computer", "Scan the QR code from your computer", paired, "Pair") { openPairing() },
         )
         val allDone = steps.all { it.done }
         if (allDone) {
@@ -136,7 +146,7 @@ class MainActivity : Activity() {
             c.add(text(s.title, 15f, if (s.done) Palette.muted else Palette.ink, 600))
             if (!s.done) c.add(text(s.detail, 13f, Palette.faint), lp(top = 2))
             r.add(c, lp(0, -2, 1f, start = 14))
-            if (!s.done && i < 3) r.add(pill(s.action, "primary", s.run).apply { minHeight = dp(38); minimumHeight = dp(38); setPadding(dp(16), 0, dp(16), 0); textSize = 14f; contentDescription = "${s.action} ${s.title}" }, lp(-2, dp(38), start = 8))
+            if (!s.done) r.add(pill(s.action, "primary", s.run).apply { minHeight = dp(38); minimumHeight = dp(38); setPadding(dp(16), 0, dp(16), 0); textSize = 14f; contentDescription = "${s.action} ${s.title}" }, lp(-2, dp(38), start = 8))
             setupCard.add(r)
         }
     }
@@ -163,6 +173,17 @@ class MainActivity : Activity() {
             connectionCard.add(actions, lp(top = 16))
             return@with
         }
+        if (!showManual) {
+            connectionCard.add(text(if (paired) "Pair again" else "Connect your computer", 15f, Palette.ink, 600))
+            connectionCard.add(text("On your computer, run private-flow pair, then scan the code it shows.", 13f, Palette.faint), lp(top = 2))
+            pairError?.let { connectionCard.add(text(it, 13f, Palette.warn), lp(top = 10)) }
+            val actions = row()
+            actions.add(pill(if (pairing) "Pairing…" else "Scan QR code") { scanToPair() }.apply { isEnabled = !pairing }, lp(0, -2, 1f))
+            actions.add(pill("Enter manually", "secondary") { showManual = true; pairError = null; renderConnection() }, lp(0, -2, 1f, start = 10))
+            connectionCard.add(actions, lp(top = 16))
+            if (paired) connectionCard.add(pill("Cancel", "quiet") { showPairForm = false; pairError = null; renderConnection() }, lp(-2, -2, top = 4))
+            return@with
+        }
         connectionCard.add(text(if (paired) "Pair again" else "Connect your computer", 15f, Palette.ink, 600))
         connectionCard.add(text("Run the bridge on your computer, then enter the address and pairing code it shows.", 13f, Palette.faint), lp(top = 2))
         fun field(hint: String, password: Boolean) = EditText(this@MainActivity).apply {
@@ -172,8 +193,8 @@ class MainActivity : Activity() {
             imeOptions = if (password) EditorInfo.IME_ACTION_DONE else EditorInfo.IME_ACTION_NEXT
             typeface = face(400) // password inputType resets to monospace; restore Inter after it
         }
-        val url = field("http://100.x.x.x:8767", false).apply { setText(connection.getString("url", "")); contentDescription = "Bridge address" }
-        val code = field("Pairing code", true).apply { contentDescription = "Pairing code" }
+        val url = field("http://100.x.x.x:8767", false).apply { setText(typedUrl ?: connection.getString("url", "")); contentDescription = "Bridge address"; doAfter { typedUrl = it } }
+        val code = field("Pairing code", true).apply { contentDescription = "Pairing code"; setText(typedCode); doAfter { typedCode = it } }
         connectionCard.add(text("Computer address", 14f, Palette.muted, 600), lp(top = 18, bottom = 8))
         connectionCard.add(url, lp(-1, dp(52)))
         connectionCard.add(text("Pairing code", 14f, Palette.muted, 600), lp(top = 16, bottom = 8))
@@ -182,7 +203,7 @@ class MainActivity : Activity() {
         val actions = row()
         val pairButton = pill(if (pairing) "Pairing…" else "Pair with computer") { pair(url.text.toString(), code.text.toString()) }.apply { isEnabled = !pairing; alpha = if (pairing) .6f else 1f }
         actions.add(pairButton, lp(0, -2, 1f))
-        if (paired) actions.add(pill("Cancel", "secondary") { showPairForm = false; pairError = null; renderConnection() }, lp(-2, -2, start = 8))
+        actions.add(pill("Back", "secondary") { showManual = false; pairError = null; renderConnection() }, lp(-2, -2, start = 8))
         connectionCard.add(actions, lp(top = 18))
     }
 
@@ -194,12 +215,17 @@ class MainActivity : Activity() {
         pairing = true; pairError = null; renderConnection()
         Thread {
             try {
-                val result = Bridge.request(endpoint, "/pair", JSONObject().put("code", code).toString().toByteArray(), null, "application/json")
-                val auth = JSONObject(result).getString("token")
-                connection.edit().putString("url", endpoint).putString("token", auth).apply()
-                runOnUiThread { pairing = false; showPairForm = false; connectionState = "ok"; toast("Paired. Speech stays on your computer."); refresh() }
+                Pairing.pair(this, endpoint, code)
+                runOnUiThread { pairing = false; showPairForm = false; showManual = false; typedCode = ""; connectionState = "ok"; toast("Paired. Speech stays on your computer."); refresh() }
             } catch (e: Exception) { runOnUiThread { pairing = false; pairError = e.message ?: "Pairing failed"; renderConnection() } }
         }.start()
+    }
+
+    private fun openPairing() = startActivity(Intent(this, SetupActivity::class.java).putExtra(SetupActivity.EXTRA_STEP, SetupActivity.STEP_COMPUTER))
+    private fun scanToPair() {
+        pairError = null
+        Pairing.scan(this, found = { link -> pair(link.endpoint, link.code) }, failed = { message -> pairError = message; renderConnection() },
+            preparing = { pairError = "Getting the scanner ready…"; renderConnection() })
     }
 
     private fun checkConnection() {

@@ -57,6 +57,10 @@ class FlowAccessibilityService : AccessibilityService() {
     private fun resetIdle() { state="idle";expandBubble();scheduleIdleShrink() }
     fun refreshAppearance() { main.post { expandBubble();scheduleIdleShrink() } }
     var amplitude=0f
+    /** Microphone status dot on the recording bubble: "" none (Automatic only), "connecting" (no
+     * audio yet), "covering" (phone mic recording while the preferred mic connects), "preferred"
+     * (first-choice mic live), "fallback" (recording on a lower choice). Set by CaptureService. */
+    @Volatile var micIndicator=""
     override fun onCreateInputMethod()=InputMethod(this)
     override fun onServiceConnected() {
         instance=this;wm=getSystemService(WINDOW_SERVICE) as WindowManager
@@ -134,7 +138,7 @@ class FlowAccessibilityService : AccessibilityService() {
         val n=focused()
         if(!eligible(n))return
         target=n;targetText=fieldText(n!!);targetSelection=n.textSelectionStart to n.textSelectionEnd;targetWindow=n.windowId;targetId=n.viewIdResourceName
-        state=if(hold)"holding" else "recording"; generation++;sessionGeneration=generation;captureActive=true; updateLayout()
+        state=if(hold)"holding" else "recording"; micIndicator=""; generation++;sessionGeneration=generation;captureActive=true; updateLayout()
         try { startForegroundService(Intent(this,CaptureService::class.java)) }
         catch(e:Exception) { failed("Can't start microphone: ${e.message}",sessionGeneration) }
     }
@@ -280,12 +284,28 @@ class FlowAccessibilityService : AccessibilityService() {
                     canvas.restore()
                     return
                 }
-                contentDescription="Recording. Left: cancel. Right: done"
+                contentDescription="Recording"+when(micIndicator) {
+                    "covering"->" on the phone microphone while your preferred microphone connects"
+                    "connecting"->", connecting microphone"
+                    "preferred"->" on your preferred microphone"
+                    "fallback"->" on a fallback microphone"
+                    else->""
+                }+". Left: cancel. Right: done"
                 round(2f,2f,50f,50f,24f,lavender)
                 round(55f,2f,w-55f,50f,24f,lavender)
                 if(state!="holding")round(w-50f,2f,w-2f,50f,24f,cream)
                 paint.color=ink;canvas.drawLine(21f,21f,31f,31f,paint);canvas.drawLine(31f,21f,21f,31f,paint)
                 if(state!="holding") { canvas.drawLine(w-32f,26f,w-27f,31f,paint);canvas.drawLine(w-27f,31f,w-19f,22f,paint) }
+                micIndicator.takeIf { it.isNotEmpty() }?.let { status ->
+                    // Status dot in the waveform pill's top-right: amber pulsing while the preferred
+                    // microphone connects (phone mic covering), green once it's live, amber if on a fallback.
+                    val pulse=(sin(SystemClock.uptimeMillis()/160.0)*.35+.65).toFloat()
+                    paint.style=Paint.Style.FILL
+                    paint.color=if(status=="preferred") Color.rgb(31,138,76) else Color.rgb(214,120,20)
+                    paint.alpha=if(status=="covering"||status=="connecting") (pulse*255).roundToInt() else 255
+                    canvas.drawCircle(w-66f,13f,4f,paint)
+                    paint.alpha=255;paint.color=ink
+                }
                 val now=SystemClock.uptimeMillis()/110.0
                 val center=w/2
                 for(i in -6..6) {

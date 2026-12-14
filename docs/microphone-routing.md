@@ -15,6 +15,16 @@ At recording start, try the highest eligible available preference. Missing devic
 
 The privacy boundary is **local-only processing**, not strict single-input capture. Stable identity and actual-route checks keep preferences meaningful, not a fail-closed prohibition on fallback.
 
+## Covering the Bluetooth connect gap
+
+A Bluetooth headset's microphone only works once Android has switched it into call mode, which takes roughly 0.5–3 seconds after you tap the bubble. During that time the headset delivers no audio, and its first buffers after the switch are discarded as unsafe. Previously anything said in that window was lost.
+
+Now, while a Bluetooth preference is being acquired, a stand-in recorder (Android Automatic, which is the phone mic before the headset is in call mode) records the gap on a separate thread. When the headset is ready, the stand-in is stopped and released before the headset's first read, and its audio is placed ahead of the headset audio in the same dictation, so the two never overlap. If the headset fails, the gap audio is kept and the next preference is tried (with its own stand-in if it is also Bluetooth). Done while connecting keeps the gap audio, Cancel discards it, and a stand-in that can't open simply means the previous behavior. Phone/Automatic candidates never use a stand-in. The first second or so can sound different from the rest; Whisper handles that.
+
+The recording bubble shows a status dot when microphone preferences are set: pulsing amber while connecting (phone mic covering), green once the first-choice microphone is live, steady amber when recording on a fallback. No dot with Automatic only. The notification says "Recording on the phone microphone while <headset> connects".
+
+Verified on an Android 15 emulator with a build that made the phone-mic preference artificially slow (1.5 s): both recorders ran side by side, 1.49 s of stand-in audio plus 1.98 s of preferred audio arrived at the bridge byte-for-byte, and the dot went amber → green. Real Bluetooth headsets (and vendor behavior when the stand-in is running as call mode starts) still need hardware testing.
+
 ## Identity, eligibility, and public APIs
 
 Choices merge real recording sources with microphone-capable SCO/BLE-headset endpoints from Android's available communication devices. A communication endpoint may be offered before its recording source exists; request it first, then await the matching real source. Explicit Bluetooth uses VOICE_COMMUNICATION, setCommunicationDevice, and AudioRecord.setPreferredDevice. Phone/Automatic use VOICE_RECOGNITION. No deprecated SCO activation, hidden APIs, reflection, or privileged active-device calls are used.

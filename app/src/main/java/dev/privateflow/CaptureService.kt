@@ -39,6 +39,8 @@ class CaptureService:Service() {
             if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED)error("Microphone permission is required")
             val preferences = MicrophoneInputs.configured(this) // Changes apply to the next dictation.
             var fallback = false
+            var current: InputPreference? = null
+            fun indicate(status: String) { FlowAccessibilityService.instance?.micIndicator = if (preferences.isEmpty()) "" else status }
             val data = captureRanked(preferences,
                 eligible = { pref ->
                     MicrophoneInputs.requireBluetoothIfNeeded(this, pref.identity.type)
@@ -48,6 +50,7 @@ class CaptureService:Service() {
                 open = { pref, stopped ->
                     AndroidCaptureInput(this, pref, stopped) { actual ->
                         lastActual = actual
+                        if (actual != null) indicate(if (!fallback && current != null) "preferred" else "fallback")
                         val detail = (if (fallback) "Fallback · " else "") +
                             (actual?.let { "Using: " + it.displayName() } ?: "Waiting for Android to report the microphone")
                         MicrophoneInputs.report(InputCaptureStatus(if (actual == null) "acquiring" else "recording", actual, detail = detail))
@@ -55,7 +58,8 @@ class CaptureService:Service() {
                     }.open()
                 }, stopped = { !recording }, cancelled = { cancelled },
                 onAttempt = { pref, isFallback ->
-                    fallback = isFallback
+                    fallback = isFallback; current = pref
+                    indicate("connecting")
                     FlowAccessibilityService.instance?.amplitude = 0f
                     val detail = (if (isFallback) "Switching to next option: " else "Trying: ") +
                         (pref?.displayName() ?: "Android Automatic") + ". Earlier audio is kept."
@@ -67,6 +71,18 @@ class CaptureService:Service() {
                     for(i in 0 until n-1 step 2) { val s=((buffer[i].toInt() and 255) or (buffer[i+1].toInt() shl 8)).toShort().toDouble();energy+=s*s }
                     if (n > 0) FlowAccessibilityService.instance?.amplitude=(sqrt(energy/(n/2))/5000).toFloat()
                 }, now = SystemClock::elapsedRealtime,
+                // Bluetooth headsets take ~0.5–3 s to switch into call mode before their mic delivers audio.
+                // Record from the phone mic meanwhile so the first words aren't lost.
+                needsBridge = { pref -> MicrophoneInputs.bluetooth(pref.identity.type) },
+                openBridge = { stopped -> AndroidCaptureInput(this, null, stopped) { }.open() },
+                onBridge = { covering ->
+                    if (covering) {
+                        indicate("covering")
+                        val name = current?.displayName() ?: "your microphone"
+                        MicrophoneInputs.report(InputCaptureStatus("acquiring", detail = "Recording on the phone microphone while $name connects"))
+                        notifyStatus("Private Flow is listening", "Recording on the phone microphone while $name connects. Your first words are kept.")
+                    }
+                },
             )
             // All recorder/communication leases are closed before any network request.
             recording = false

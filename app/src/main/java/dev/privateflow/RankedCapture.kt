@@ -50,6 +50,12 @@ fun captureRanked(
     onAttempt: (InputPreference?, Boolean) -> Unit = { _, _ -> },
     now: () -> Long = { System.nanoTime() / 1_000_000 },
     pause: (Long) -> Unit = Thread::sleep,
+    /** True for candidates that take a while to become usable (Bluetooth headsets). */
+    needsBridge: (InputPreference) -> Boolean = { false },
+    /** Opens a quick stand-in recorder (the phone mic) used only while such a candidate connects. */
+    openBridge: ((stopped: () -> Boolean) -> CaptureInput)? = null,
+    /** true when gap coverage starts, false when it ends (candidate ready, failed, or dictation stopped). */
+    onBridge: (Boolean) -> Unit = {},
 ): ByteArray {
     val pcm = ByteArrayOutputStream()
     val buffer = ByteArray(4096)
@@ -63,7 +69,10 @@ fun captureRanked(
         try {
             onAttempt(candidate, index > 0)
             if (stop()) break
-            open(candidate, stop).use { input ->
+            val input = if (candidate != null && openBridge != null && runCatching { needsBridge(candidate) }.getOrDefault(false))
+                openCoveringGap(candidate, open, openBridge, stop, cancelled, pcm, limit, onAudio, onBridge)
+            else open(candidate, stop)
+            input.use { input ->
                 var lastRead = now()
                 while (!stop() && pcm.size() < limit) {
                     val n = input.read(buffer)
@@ -88,4 +97,50 @@ fun captureRanked(
     if (cancelled()) return byteArrayOf()
     if (pcm.size() == 0 && !stopped()) throw lastFailure ?: RouteFailure("No microphone could record audio")
     return pcm.toByteArray()
+}
+
+/** Records from the stand-in while [candidate] connects so the first words aren't lost, then hands over.
+ * The stand-in is released before the candidate's first read, so the two never overlap in the dictation:
+ * the candidate's own open() already discards its settling buffers. Stand-in audio is kept even if the
+ * candidate then fails; if the stand-in itself can't open, this behaves exactly like a plain open(). */
+private fun openCoveringGap(
+    candidate: InputPreference,
+    open: (InputPreference?, () -> Boolean) -> CaptureInput,
+    openBridge: (() -> Boolean) -> CaptureInput,
+    stop: () -> Boolean,
+    cancelled: () -> Boolean,
+    pcm: java.io.ByteArrayOutputStream,
+    limit: Int,
+    onAudio: (ByteArray, Int) -> Unit,
+    onBridge: (Boolean) -> Unit,
+): CaptureInput {
+    val handedOver = java.util.concurrent.atomic.AtomicBoolean(false)
+    val gap = java.io.ByteArrayOutputStream()
+    val bridgeStopped = { handedOver.get() || stop() }
+    val worker = Thread {
+        val bridge = try { openBridge(bridgeStopped) } catch (e: Exception) { null } ?: return@Thread
+        bridge.use {
+            if (bridgeStopped()) return@use
+            onBridge(true)
+            val buffer = ByteArray(4096)
+            while (!bridgeStopped() && pcm.size() + gap.size() < limit) {
+                val n = try { it.read(buffer) } catch (e: Exception) { break }
+                if (n < 0) break
+                if (n > 0 && !bridgeStopped()) {
+                    val count = minOf(n, limit - pcm.size() - gap.size()) and -2
+                    synchronized(gap) { gap.write(buffer, 0, count) }
+                    onAudio(buffer, count)
+                } else if (n == 0) Thread.sleep(10)
+            }
+        }
+    }.apply { name = "microphone-gap"; isDaemon = true; start() }
+    fun handOver() {
+        handedOver.set(true)
+        worker.join(2000) // the stand-in is closed (use{}) when the worker exits
+        onBridge(false)
+        if (!cancelled()) synchronized(gap) { pcm.write(gap.toByteArray()) }
+    }
+    val input = try { open(candidate, stop) } catch (e: Exception) { handOver(); throw e }
+    handOver()
+    return input
 }

@@ -6,6 +6,9 @@ android {
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
+tasks.withType<Test>().configureEach {
+    listOf("corpus.in", "corpus.out").forEach { k -> System.getProperty(k)?.let { systemProperty(k, it) } }
+}
 dependencies {
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     testImplementation("junit:junit:4.13.2")

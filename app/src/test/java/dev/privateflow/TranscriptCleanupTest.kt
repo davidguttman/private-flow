@@ -45,6 +45,28 @@ class TranscriptCleanupTest {
         assertEquals("Then I said hi.", off("Then I said hi."))
         assertEquals("Use the API and OK.", off("Use the API and OK."))
     }
+    @Test fun onlyTouchesTextAroundRemovals() {
+        // Found on real messages: spacing/indentation/punctuation elsewhere must survive untouched.
+        assertEquals("Ship it.  \n\n  - item one\n    - nested ,odd spacing .", on("Ship it.  \n\n  - item one\n    - nested ,odd spacing ."))
+        assertEquals("Ship it. Then  we test.", on("Ship it.  Um, then  we test."))
+        assertEquals("Okay. Let's go.", on("Okay. Um. Let's go."))
+        assertEquals("Hi there.", on("Um. Hi there."))
+    }
+    @Test fun corpusRegressions() {
+        // Each case below mirrors a mistake found by running the cleanup over a large set of real dictations.
+        val url = "see https://cdn.example.com/a.jpg?ex=6a&is=6b&hm=6f and um that"
+        assertEquals("see https://cdn.example.com/a.jpg?ex=6a&is=6b&hm=6f and that", on(url))
+        assertEquals("take him to the ER right away", on("take him to the ER right away"))
+        assertEquals("version 7Okay, done", on("version 7Okay, done"))
+        assertEquals("Bear The Long Road North", on("Bear The Long Road North"))
+        assertEquals("And now when I cook dinner", on("And now When I cook dinner"))
+        assertEquals("So like if I'm on the train", on("So like If I'm on the train"))
+        assertEquals("Yeah, one more thing.", on("Yeah, I mean, one more thing."))
+        assertEquals("Well, I think so.", on("Well, I mean, I think so."))
+        assertEquals("Hey, yeah, okay, so I think", on("Hey, yeah, um, okay, so I think"))
+        assertEquals("we finished the review I'm going to merge it", on("we finished the review, um, I'm going to merge it"))
+        assertEquals("a file at ~/um/notes.md", on("a file at ~/um/notes.md"))
+    }
     @Test fun offLeavesFillers() {
         assertEquals("Um, so I think, you know, yes.", off("Um, so I think, you know, yes."))
     }

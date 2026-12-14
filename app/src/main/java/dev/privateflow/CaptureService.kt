@@ -94,7 +94,8 @@ class CaptureService:Service() {
                 header.put("RIFF".toByteArray()).putInt(36+data.size).put("WAVEfmt ".toByteArray()).putInt(16).putShort(1).putShort(1).putInt(16000).putInt(32000).putShort(2).putShort(16).put("data".toByteArray()).putInt(data.size)
                 if(!cancelled) {
                     MicrophoneInputs.report(InputCaptureStatus("transcribing", lastActual))
-                    val text=Bridge.transcribe(this,header.array()+data)
+                    val removeFillers=getSharedPreferences("transcript",MODE_PRIVATE).getBoolean("remove_fillers",true)
+                    val text=TranscriptCleanup.clean(Bridge.transcribe(this,header.array()+data),removeFillers)
                     if(!cancelled)FlowAccessibilityService.instance?.captured(text,generation)
                 }
                 MicrophoneInputs.report(InputCaptureStatus("finished", lastActual))

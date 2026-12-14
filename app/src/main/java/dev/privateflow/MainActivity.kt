@@ -106,6 +106,10 @@ class MainActivity : Activity() {
             micCard.add(micRow)
             body.add(micCard)
 
+            // Transcript text
+            body.add(heading("Text"), lp(top = 30, bottom = 12))
+            body.add(textCard())
+
             // Appearance
             body.add(heading("Bubble"), lp(top = 30, bottom = 12))
             body.add(appearanceCard())
@@ -235,6 +239,29 @@ class MainActivity : Activity() {
             val error = try { Bridge.health(this); null } catch (e: Exception) { e.message ?: "Not connected" }
             runOnUiThread { connectionState = if (error == null) "ok" else "failed"; connectionError = error; renderConnection() }
         }.start()
+    }
+
+    // ---------- Text ----------
+    private fun textCard(): View = with(ui) {
+        val prefs = getSharedPreferences("transcript", MODE_PRIVATE)
+        val card = card()
+        val r = row()
+        val c = column()
+        c.add(text("Remove filler words", 15f, Palette.ink, 600))
+        c.add(text("Drops um, uh, hmm, and asides like “you know,” “I mean,” “like”", 13f, Palette.faint), lp(top = 2))
+        r.add(c, lp(0, -2, 1f))
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        r.add(Switch(this@MainActivity).apply {
+            contentDescription = "Remove filler words"; isChecked = prefs.getBoolean("remove_fillers", true)
+            trackDrawable = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(15).toFloat(); setSize(dp(50), dp(30)); setColor(Color.WHITE) }
+            thumbDrawable = android.graphics.drawable.InsetDrawable(android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setSize(dp(24), dp(24)); setColor(Color.WHITE) }, dp(3))
+            trackTintList = ColorStateList(states, intArrayOf(Palette.lavender, Palette.well))
+            thumbTintList = ColorStateList(states, intArrayOf(Palette.onLavender, Palette.muted))
+            showText = false; switchMinWidth = dp(50)
+            setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("remove_fillers", on).apply() }
+        }, lp(-2, -2, start = 12))
+        card.add(r)
+        card
     }
 
     // ---------- Appearance ----------

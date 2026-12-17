@@ -10,6 +10,7 @@ tasks.withType<Test>().configureEach {
     listOf("corpus.in", "corpus.out").forEach { k -> System.getProperty(k)?.let { systemProperty(k, it) } }
 }
 dependencies {
+    // AGPL-3.0-only; see app/SCANNER-EXCEPTION.md for the section 7 QR scanner permission.
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     testImplementation("junit:junit:4.13.2")
 }

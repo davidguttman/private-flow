@@ -146,3 +146,9 @@ https://wisprflow.ai/android
 https://docs.wisprflow.ai/articles/5906198129-starting-your-first-dictation-on-android
 
 `references/contact-sheet.jpg` is extracted from Wispr's publicly hosted Android demonstration for local visual comparison, not bundled into the APK.
+
+## License
+
+Private Flow's own code, including the Android app and the transcription bridge, is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). The Android app has a [limited exception for Google's QR scanner](app/SCANNER-EXCEPTION.md).
+
+Third-party components retain their own licenses, including [Inter](third_party/fonts/Inter-OFL.txt) and [Literata](third_party/fonts/Literata-OFL.txt) (SIL OFL 1.1), [Nayuki's QR code generator](bridge/qrcodegen.py) (MIT), and the [Gradle wrapper](gradlew) (Apache 2.0).

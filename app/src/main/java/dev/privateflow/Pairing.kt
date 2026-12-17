@@ -52,6 +52,7 @@ object Pairing {
      * (`preparing` is called while that happens) instead of failing the first scan.
      */
     fun scan(activity: Activity, found: (PairingLink) -> Unit, failed: (String) -> Unit, preparing: () -> Unit = {}) {
+        // AGPL-3.0-only; see app/SCANNER-EXCEPTION.md for the section 7 QR scanner permission.
         val options = com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions.Builder()
             .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_QR_CODE)
             .enableAutoZoom().build()

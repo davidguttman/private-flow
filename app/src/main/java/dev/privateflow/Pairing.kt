@@ -7,13 +7,28 @@ import java.net.URI
 import java.net.URLDecoder
 import org.json.JSONObject
 
-/** A `privateflow://pair?url=…&code=…` link, as shown in the bridge's `private-flow pair` QR code. */
+/** A `privateflow://pair?url=…&code=…` link, as shown in the bridge's QR code. */
 data class PairingLink(val endpoint: String, val code: String) {
-    val host: String get() = endpoint.substringAfter("://")
+    val host: String get() = Bridge.displayHost(endpoint)
+    val direct: Boolean get() = Bridge.isDirect(endpoint)
 
     companion object {
-        const val NOT_OURS = "That isn't a Private Flow pairing code. On your computer, run: private-flow pair"
+        const val NOT_OURS = "That isn't a Private Flow pairing code. Scan the QR code shown by the bridge on your computer."
+        const val DIRECT_CONFIRM = "Check that this fingerprint matches the one on your computer. Your voice will be sent there for transcription."
         private val codePattern = Regex("[A-Za-z0-9]{4,64}")
+        private val directCode = Regex("[0-9a-fA-F]{32}")
+
+        fun fromInput(rawEndpoint: String, rawCode: String): PairingLink {
+            val address = rawEndpoint.trim()
+            val endpoint = if (address.startsWith("pear:", ignoreCase = true)) address else address.trimEnd('/')
+            val code = rawCode.trim()
+            require(code.isNotEmpty()) { "Enter the pairing code shown on your computer" }
+            Bridge.validateEndpoint(endpoint)
+            if (Bridge.isDirect(endpoint)) {
+                require(directCode.matches(code)) { "Enter the 32-character Direct code shown on your computer." }
+            }
+            return PairingLink(endpoint, code)
+        }
 
         fun parse(raw: String): PairingLink {
             val uri = runCatching { URI(raw.trim()) }.getOrNull() ?: throw IllegalArgumentException(NOT_OURS)
@@ -22,11 +37,10 @@ data class PairingLink(val endpoint: String, val code: String) {
                 val i = part.indexOf('=')
                 decode(if (i < 0) part else part.substring(0, i)) to decode(if (i < 0) "" else part.substring(i + 1))
             }
-            val endpoint = query["url"].orEmpty().trim().trimEnd('/')
+            val endpoint = query["url"].orEmpty().trim()
             val code = query["code"].orEmpty().trim()
-            require(endpoint.isNotEmpty() && codePattern.matches(code)) { "This code is missing the address or pairing code. Run private-flow pair again." }
-            Bridge.validateEndpoint(endpoint)
-            return PairingLink(endpoint, code)
+            require(endpoint.isNotEmpty() && codePattern.matches(code)) { "This code is missing the address or pairing code. Ask the bridge for a new code." }
+            return fromInput(endpoint, code)
         }
         private fun decode(s: String) = URLDecoder.decode(s, "UTF-8")
     }
@@ -35,15 +49,16 @@ data class PairingLink(val endpoint: String, val code: String) {
 object Pairing {
     /** Blocking. Exchanges a one-time code for a device token and saves the connection. */
     fun pair(context: Context, endpoint: String, code: String) {
-        val clean = endpoint.trim().trimEnd('/')
-        Bridge.validateEndpoint(clean)
+        val link = PairingLink.fromInput(endpoint, code)
         val result = try {
-            Bridge.request(clean, "/pair", JSONObject().put("code", code.trim()).toString().toByteArray(), null, "application/json")
+            Bridge.request(context, link.endpoint, "/pair", JSONObject().put("code", link.code).toString().toByteArray(), null, "application/json")
         } catch (e: IOException) {
-            throw IllegalStateException("Couldn't reach ${clean.substringAfter("://")}. Make sure the bridge is running and both devices are on Tailscale.")
+            val advice = if (link.direct) "Check that the Direct bridge is running and both devices are online."
+                else "Make sure the bridge is running and both devices are on Tailscale."
+            throw IllegalStateException("Couldn't reach ${link.host}. $advice", e)
         }
         val token = JSONObject(result).getString("token")
-        context.getSharedPreferences("connection", Context.MODE_PRIVATE).edit().putString("url", clean).putString("token", token).apply()
+        context.getSharedPreferences("connection", Context.MODE_PRIVATE).edit().putString("url", link.endpoint).putString("token", token).apply()
     }
 
     /**

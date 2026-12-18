@@ -7,7 +7,20 @@ import java.net.URL
 import org.json.JSONObject
 
 object Bridge {
+    private val directEndpoint = Regex("pear://[0-9a-f]{64}")
+
+    fun isDirect(endpoint: String) = directEndpoint.matches(endpoint)
+
+    fun displayHost(endpoint: String): String {
+        val host = endpoint.substringAfter("://")
+        return if (isDirect(endpoint)) "${host.take(8)}…${host.takeLast(8)}" else host
+    }
+
     fun validateEndpoint(url:String) {
+        if (url.startsWith("pear:", ignoreCase = true)) {
+            require(isDirect(url)) { "Invalid Direct address. Scan the QR code shown on your computer." }
+            return
+        }
         val u=URI(url)
         require(u.rawUserInfo==null && u.rawQuery==null && u.rawFragment==null && (u.path.isNullOrEmpty() || u.path=="/")) { "Use only the computer address and port" }
         val h=u.host ?: error("Enter your computer's Tailscale address")
@@ -19,8 +32,12 @@ object Bridge {
         val loop=h=="127.0.0.1" || h=="localhost" || h=="10.0.2.2"
         require(u.scheme=="https" || (u.scheme=="http" && (tail || loop))) { "Use HTTPS or your encrypted Tailscale IP" }
     }
-    fun request(endpoint:String,path:String,body:ByteArray?,token:String?,contentType:String="audio/wav"):String {
+    fun request(context:Context,endpoint:String,path:String,body:ByteArray?,token:String?,contentType:String="audio/wav"):String {
         validateEndpoint(endpoint)
+        if (isDirect(endpoint)) {
+            require(path == "/pair" || path == "/health" || path == "/transcribe")
+            return PearTransport.request(context, endpoint, path, body, token)
+        }
         val c=URL(endpoint+path).openConnection() as HttpURLConnection
         try {
             c.connectTimeout=10000; c.readTimeout=120000; c.instanceFollowRedirects=false
@@ -35,10 +52,14 @@ object Bridge {
             return c.inputStream.bufferedReader().use { it.readText() }
         } finally { c.disconnect() }
     }
-    fun health(context:Context) { val p=context.getSharedPreferences("connection",0); request(p.getString("url","")!!,"/health",null,p.getString("token",null)) }
-    fun transcribe(context:Context,wav:ByteArray):String {
-        val p=context.getSharedPreferences("connection",0)
-        val token=p.getString("token",null) ?: error("Pair your computer in Private Flow first")
-        return JSONObject(request(p.getString("url","")!!,"/transcribe",wav,token)).getString("text")
+    private fun pairedRequest(context: Context, path: String, body: ByteArray?): String {
+        // Read a single snapshot so re-pairing cannot send an old token to a new host.
+        val saved = context.getSharedPreferences("connection", Context.MODE_PRIVATE).all
+        val endpoint = saved["url"] as? String ?: error("Pair your computer in Private Flow first")
+        val token = saved["token"] as? String ?: error("Pair your computer in Private Flow first")
+        return request(context, endpoint, path, body, token)
     }
+    fun health(context: Context) { pairedRequest(context, "/health", null) }
+    fun transcribe(context: Context, wav: ByteArray): String =
+        JSONObject(pairedRequest(context, "/transcribe", wav)).getString("text")
 }

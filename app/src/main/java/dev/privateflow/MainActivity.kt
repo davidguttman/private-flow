@@ -160,7 +160,8 @@ class MainActivity : Activity() {
         connectionCard.removeAllViews()
         connectionCard.background = shape(Palette.card, 14); connectionCard.setPadding(dp(16), dp(16), dp(16), dp(16))
         if (paired && !showPairForm) {
-            val host = connection.getString("url", "")!!.removePrefix("http://").removePrefix("https://")
+            val endpoint = connection.getString("url", "")!!
+            val direct = Bridge.isDirect(endpoint)
             val tint = when (connectionState) { "ok" -> Palette.goodDot; "failed" -> Palette.warn; else -> Palette.faint }
             connectionCard.background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
                 intArrayOf(GradientDriver.mix(tint, Palette.card, .16f), Palette.card)).apply { cornerRadius = dp(14).toFloat() }
@@ -169,8 +170,14 @@ class MainActivity : Activity() {
             r.add(View(this@MainActivity).apply { background = GradientDriver.halo(tint, dp(4)) }, lp(dp(18), dp(18)))
             r.add(text(when (connectionState) { "ok" -> "Connected"; "failed" -> "Can't reach your computer"; "checking" -> "Checking…"; else -> "Paired" }, 15f, Palette.ink, 500), lp(0, -2, 1f, start = 8))
             connectionCard.add(r)
-            connectionCard.add(text(host, 18f, Palette.ink, 600), lp(top = 12))
-            connectionCard.add(text(when (connectionState) { "failed" -> "Make sure it's awake, the bridge is running, and you're on Tailscale."; else -> "Transcribed on your computer · over Tailscale" }, 13f, if (connectionState == "failed") Palette.warn else Palette.faint), lp(top = 4))
+            connectionCard.add(text(Bridge.displayHost(endpoint), 18f, Palette.ink, 600), lp(top = 12))
+            val detail = when {
+                direct && connectionState == "failed" -> "Direct (preview) · Check that the bridge is running and both devices are online."
+                direct -> "Direct (preview) · encrypted connection"
+                connectionState == "failed" -> "Make sure it's awake, the bridge is running, and you're on Tailscale."
+                else -> "Transcribed on your computer · over Tailscale"
+            }
+            connectionCard.add(text(detail, 13f, if (connectionState == "failed") Palette.warn else Palette.faint), lp(top = 4))
             val actions = row()
             actions.add(pill("Check again", "secondary") { checkConnection() }.apply { contentDescription = "Check connection" }, lp(0, -2, 1f))
             actions.add(pill("Pair again", "secondary") { showPairForm = true; renderConnection() }, lp(0, -2, 1f, start = 10))
@@ -179,7 +186,7 @@ class MainActivity : Activity() {
         }
         if (!showManual) {
             connectionCard.add(text(if (paired) "Pair again" else "Connect your computer", 15f, Palette.ink, 600))
-            connectionCard.add(text("On your computer, run private-flow pair, then scan the code it shows.", 13f, Palette.faint), lp(top = 2))
+            connectionCard.add(text("Scan the code from your computer. Run private-flow pair for Tailscale or ./pear/start.sh for Direct (preview).", 13f, Palette.faint), lp(top = 2))
             pairError?.let { connectionCard.add(text(it, 13f, Palette.warn), lp(top = 10)) }
             val actions = row()
             actions.add(pill(if (pairing) "Pairing…" else "Scan QR code") { scanToPair() }.apply { isEnabled = !pairing }, lp(0, -2, 1f))
@@ -197,7 +204,7 @@ class MainActivity : Activity() {
             imeOptions = if (password) EditorInfo.IME_ACTION_DONE else EditorInfo.IME_ACTION_NEXT
             typeface = face(400) // password inputType resets to monospace; restore Inter after it
         }
-        val url = field("http://100.x.x.x:8767", false).apply { setText(typedUrl ?: connection.getString("url", "")); contentDescription = "Bridge address"; doAfter { typedUrl = it } }
+        val url = field("Address from your computer", false).apply { setText(typedUrl ?: connection.getString("url", "")); contentDescription = "Bridge address"; doAfter { typedUrl = it } }
         val code = field("Pairing code", true).apply { contentDescription = "Pairing code"; setText(typedCode); doAfter { typedCode = it } }
         connectionCard.add(text("Computer address", 14f, Palette.muted, 600), lp(top = 18, bottom = 8))
         connectionCard.add(url, lp(-1, dp(52)))
@@ -212,15 +219,26 @@ class MainActivity : Activity() {
     }
 
     private fun pair(rawUrl: String, rawCode: String) {
-        val endpoint = rawUrl.trim().trimEnd('/')
-        try { Bridge.validateEndpoint(endpoint) } catch (e: Exception) { pairError = e.message ?: "That address doesn't look right"; renderConnection(); return }
-        val code = rawCode.trim()
-        if (code.isEmpty()) { pairError = "Enter the pairing code shown on your computer"; renderConnection(); return }
+        val link = try { PairingLink.fromInput(rawUrl, rawCode) } catch (e: Exception) {
+            pairError = e.message ?: "Check the address and code"; renderConnection(); return
+        }
+        if (link.direct) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Pair with this computer?")
+                .setMessage("${PairingLink.DIRECT_CONFIRM}\n\nDirect (preview) · ${link.host}")
+                .setPositiveButton("Pair") { _, _ -> confirmPair(link) }
+                .setNegativeButton("Cancel", null)
+                .show()
+        } else confirmPair(link)
+    }
+
+    private fun confirmPair(link: PairingLink) {
+        if (pairing) return
         pairing = true; pairError = null; renderConnection()
         Thread {
             try {
-                Pairing.pair(this, endpoint, code)
-                runOnUiThread { pairing = false; showPairForm = false; showManual = false; typedCode = ""; connectionState = "ok"; toast("Paired. Speech stays on your computer."); refresh() }
+                Pairing.pair(this, link.endpoint, link.code)
+                runOnUiThread { pairing = false; showPairForm = false; showManual = false; typedCode = ""; typedUrl = null; connectionState = "ok"; toast("Paired. Speech stays on your computer."); refresh() }
             } catch (e: Exception) { runOnUiThread { pairing = false; pairError = e.message ?: "Pairing failed"; renderConnection() } }
         }.start()
     }

@@ -28,7 +28,7 @@ class SetupActivity : Activity() {
     companion object {
         const val EXTRA_STEP = "step"
         const val STEP_WELCOME = 0; const val STEP_COMPUTER = 1; const val STEP_PERMISSIONS = 2; const val STEP_DONE = 3
-        const val SETUP_GUIDE = "https://github.com/davidguttman/private-flow#set-up-your-computer"
+        const val SETUP_GUIDE = "https://github.com/davidguttman/private-flow/tree/pear-pair#direct-preview"
         fun prefs(c: Context) = c.getSharedPreferences("setup", Context.MODE_PRIVATE)
         fun markDone(c: Context) = prefs(c).edit().putBoolean("done", true).apply()
         fun isDone(c: Context) = prefs(c).getBoolean("done", false)
@@ -42,7 +42,8 @@ class SetupActivity : Activity() {
     private var manual = false
     private var busy = false
     private var error: String? = null
-    private var pending: PairingLink? = null   // from a deep link, awaiting confirmation
+    private var pending: PairingLink? = null   // deep links and all Direct pairings require confirmation
+    private var changingComputer = false
     private var justPaired = false
     private var preparing = false
     private var typedUrl: String? = null   // survive re-renders (errors, busy state)
@@ -83,7 +84,11 @@ class SetupActivity : Activity() {
         render()
     }
 
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handleLink(intent); render() }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (busy) return
+        setIntent(intent); handleLink(intent); render()
+    }
     override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putInt(EXTRA_STEP, step) }
     override fun onResume() { super.onResume(); if (step == STEP_PERMISSIONS) render() }
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) { super.onRequestPermissionsResult(code, permissions, results); render() }
@@ -97,6 +102,7 @@ class SetupActivity : Activity() {
     }
 
     private fun goBack() {
+        if (busy) return
         if (step == STEP_COMPUTER && (manual || pending != null)) { manual = false; pending = null; error = null; render(); return }
         if (step <= STEP_WELCOME) finish() else { step--; error = null; render() }
     }
@@ -104,7 +110,7 @@ class SetupActivity : Activity() {
 
     private fun render() {
         content.removeAllViews()
-        back.visibility = if (step == STEP_WELCOME || step == STEP_DONE) View.INVISIBLE else View.VISIBLE
+        back.visibility = if (busy || step == STEP_WELCOME || step == STEP_DONE) View.INVISIBLE else View.VISIBLE
         dots.removeAllViews()
         for (i in 0..3) dots.addView(View(this).apply { background = ui.shape(if (i == step) Palette.lavender else if (i < step) Palette.muted else Palette.line, 4) },
             ui.lp(ui.dp(if (i == step) 20 else 8), ui.dp(8), start = 6))
@@ -134,7 +140,7 @@ class SetupActivity : Activity() {
         content.addView(BubbleGlyph(this@SetupActivity), lp(dp(64), dp(64), top = 40))
         content.addView(headline("Dictate anywhere.\nTranscribed at home."), lp(top = 32))
         content.addView(body("Private Flow sends your voice to your own computer to be transcribed, never to someone else's cloud service. Your keyboard stays the same; a small bubble appears beside text fields."), lp(top = 16))
-        content.addView(body("You'll need a computer or server you control running the Private Flow bridge, and Tailscale on both devices. Setup takes about two minutes."), lp(top = 12))
+        content.addView(body("Run the Private Flow bridge on your computer. Connect with Tailscale, or try Direct (preview) without a VPN."), lp(top = 12))
         bottom(
             pill("Get started") { go(if (paired) STEP_PERMISSIONS.takeIf { !allPermissions() } ?: STEP_DONE else STEP_COMPUTER) },
             pill("How to set up your computer", "quiet") { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SETUP_GUIDE))) },
@@ -146,62 +152,57 @@ class SetupActivity : Activity() {
         val link = pending
         if (link != null) {
             content.addView(headline("Pair with this computer?"), lp(top = 24))
-            content.addView(body("Only continue if you just ran private-flow pair on your own computer. Your voice will be sent here to be transcribed."), lp(top = 14))
+            content.addView(body(if (link.direct) PairingLink.DIRECT_CONFIRM else "Only continue if you just ran private-flow pair on your own computer. Your voice will be sent here to be transcribed."), lp(top = 14))
             content.addView(card().apply {
-                addView(text("Computer", 13f, Palette.faint, 600))
+                addView(text(if (link.direct) "Direct (preview) · fingerprint" else "Computer", 13f, Palette.faint, 600))
                 addView(text(link.host, 20f, Palette.ink, 600), lp(top = 4))
             }, lp(top = 24))
             error?.let { content.addView(text(it, 14f, Palette.warn), lp(top = 14)) }
             bottom(
                 pill(if (busy) "Pairing…" else "Pair") { submit(link.endpoint, link.code) }.apply { isEnabled = !busy; contentDescription = "Confirm pairing" },
-                pill("Cancel", "secondary") { pending = null; error = null; render() },
+                pill("Cancel", "secondary") { pending = null; error = null; render() }.apply { isEnabled = !busy },
             )
             return@with
         }
-        if (paired && !manual && !justPaired && error == null) {
+        val endpoint = connection.getString("url", "")!!
+        val computer = if (Bridge.isDirect(endpoint)) "Direct (preview) · ${Bridge.displayHost(endpoint)}" else Bridge.displayHost(endpoint)
+        if (paired && !changingComputer && !manual && !justPaired && error == null) {
             content.addView(headline("Already paired"), lp(top = 24))
-            content.addView(body("This phone is paired with ${connection.getString("url", "")!!.substringAfter("://")}."), lp(top = 14))
+            content.addView(body("This phone is paired with $computer."), lp(top = 14))
             bottom(
                 pill("Continue") { go(STEP_PERMISSIONS) },
-                pill("Pair a different computer", "secondary") { connection.edit().remove("token").apply(); render() },
+                pill("Pair a different computer", "secondary") { changingComputer = true; render() },
             )
             return@with
         }
         if (justPaired) {
             content.addView(StepMark(this@SetupActivity, 0, true), lp(dp(56), dp(56), top = 40))
             content.addView(headline("Paired"), lp(top = 24))
-            content.addView(body("Connected to ${connection.getString("url", "")!!.substringAfter("://")}. Speech from this phone is transcribed there."), lp(top = 14))
+            content.addView(body("Connected to $computer. Speech from this phone is transcribed there."), lp(top = 14))
             bottom(pill("Continue") { justPaired = false; go(if (allPermissions()) STEP_DONE else STEP_PERMISSIONS) })
             return@with
         }
         content.addView(headline("Pair your computer"), lp(top = 24))
-        val steps = card().apply { setPadding(dp(16), dp(6), dp(16), dp(6)) }
-        fun line(n: Int, title: String, extra: View? = null) {
-            if (n > 1) steps.addView(divider(), lp(-1, 1))
-            val r = row().apply { setPadding(0, dp(12), 0, dp(12)); gravity = Gravity.TOP }
-            r.addView(text(n.toString(), 13f, Palette.onLavender, 600).apply { gravity = Gravity.CENTER; background = shape(Palette.lavender, 12) }, lp(dp(24), dp(24)))
-            val c = column()
-            c.addView(text(title, 15f, Palette.ink, 500))
-            extra?.let { c.addView(it, lp(-2, -2, top = 8)) }
-            r.addView(c, lp(0, -2, 1f, start = 12))
-            steps.addView(r)
-        }
-        line(1, "Start the bridge on your computer")
-        line(2, "In a terminal, run", mono("private-flow pair"))
-        line(3, if (manual) "Enter the address and code it prints" else "Scan the QR code it shows")
-        content.addView(steps, lp(top = 22))
-        content.addView(text("Same Tailscale network on both devices. Nothing leaves your tailnet.", 13f, Palette.faint), lp(top = 12, start = 4))
+        content.addView(body("On your computer, run one of these commands in a terminal."), lp(top = 14))
+        content.addView(card().apply {
+            addView(text("Tailscale · same network on both devices", 14f, Palette.ink, 500))
+            addView(mono("private-flow pair"), lp(-2, -2, top = 8))
+            addView(divider(), lp(-1, 1, top = 14, bottom = 14))
+            addView(text("Direct (preview) · no VPN needed", 14f, Palette.ink, 500))
+            addView(mono("./pear/start.sh"), lp(-2, -2, top = 8))
+        }, lp(top = 16))
+        content.addView(body(if (manual) "Enter the address and code it prints." else "Scan the QR code it shows."), lp(top = 14))
         if (manual) {
             fun field(hint: String, desc: String) = EditText(this@SetupActivity).apply {
                 this.hint = hint; contentDescription = desc; setSingleLine(); textSize = 16f; setTextColor(Palette.ink); setHintTextColor(Palette.faint)
                 background = shape(Palette.field, 16, Palette.line); setPadding(dp(16), 0, dp(16), 0)
             }
-            val url = field("http://100.x.x.x:8767", "Bridge address").apply {
+            val url = field("Address from your computer", "Bridge address").apply {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI; imeOptions = EditorInfo.IME_ACTION_NEXT; typeface = face(400)
                 setText(typedUrl ?: connection.getString("url", ""))
                 addTextChangedListener(watch { typedUrl = it })
             }
-            val code = field("8 letters and numbers", "Pairing code").apply {
+            val code = field("Code from your computer", "Pairing code").apply {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD; imeOptions = EditorInfo.IME_ACTION_DONE; typeface = face(400)
                 setText(typedCode)
                 addTextChangedListener(watch { typedCode = it })
@@ -239,13 +240,16 @@ class SetupActivity : Activity() {
 
     private fun submit(endpoint: String, code: String) {
         if (busy) return
-        if (code.isBlank()) { error = "Enter the pairing code shown on your computer"; render(); return }
+        val link = try { PairingLink.fromInput(endpoint, code) } catch (e: Exception) {
+            error = e.message ?: "Check the address and code"; render(); return
+        }
+        if (link.direct && pending != link) { pending = link; error = null; render(); return }
         busy = true; error = null; render()
         Thread {
             val failure = try { Pairing.pair(this, endpoint, code); null } catch (e: Exception) { e.message ?: "Pairing failed" }
             runOnUiThread {
                 busy = false
-                if (failure == null) { pending = null; manual = false; justPaired = true; typedCode = "" } else error = failure
+                if (failure == null) { pending = null; manual = false; changingComputer = false; justPaired = true; typedCode = ""; typedUrl = null } else error = failure
                 render()
             }
         }.start()

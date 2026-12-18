@@ -2,6 +2,48 @@
 
 Android floating-bubble dictation, transcribed by Whisper on your own computer (macOS or Linux), never in the cloud.
 
+## Direct preview
+
+**No Tailscale account or port forwarding.** Install the **Private Flow Direct** preview APK
+on Android 13+ alongside your normal app. The preview has a separate Android application ID,
+permissions and pairing. If both bubbles appear, temporarily disable the original Private Flow
+accessibility service while trying Direct.
+
+On macOS or Linux, use the source from this preview, Python 3.9+ and Node 22+ with npm
+(to install and launch the pinned Bare runtime). **Skip the regular Tailscale installer.**
+
+- Already have Voxtype or a working Private Flow speech engine? Run `./pear/start.sh` in this checkout.
+- New Mac: install whisper.cpp with `brew install whisper-cpp`. On Linux install a
+  [whisper.cpp](https://github.com/ggml-org/whisper.cpp) build providing `whisper-cli`.
+  Then download a local English model and start the bridge:
+
+```sh
+python3 bridge/server.py model download base.en
+./pear/start.sh --engine whisper.cpp
+```
+
+Leave the terminal open. In the preview app choose **Scan QR code**, scan the terminal,
+compare the short fingerprint and tap **Pair**. Use `--light-terminal` for a light terminal.
+The code is private, single-use and expires in 15 minutes. Grant the app permissions,
+tap **Try it**, tap the text box, tap the bubble, speak and tap ✓.
+Ctrl+C stops the bridge. Restarting creates a new QR but keeps paired phones.
+
+Direct uses [HyperDHT](https://docs.pears.com/p2p/how-to/connect-to-peers/) and an
+end-to-end encrypted Noise stream from the installed app to the computer's pinned key.
+Both devices must be online. The public DHT assists discovery; peers and network
+infrastructure can observe addresses and traffic timing, not plaintext audio. The bridge
+checks the peer identity derived from the 128-bit pairing secret or device credential
+before forwarding a request to its own loopback-only Python service. The service still
+verifies the one-time code or bearer token. Neither pairing data nor audio goes to the
+download site. No automatic HTTP downgrade, cloud transcription or relay fallback:
+some carrier networks and firewalls block direct UDP connections. Use the original
+Tailscale setup there. This experiment is not a production release.
+
+Keep `~/.local/share/private-flow-direct/` (or the equivalent under XDG_DATA_HOME)
+private. It holds the desktop seed and hashed device tokens, separate from Tailscale.
+To revoke all Direct phones, stop Direct, remove only its `devices.json` and restart.
+The preview includes [third-party notices](third_party/direct/NOTICE.txt).
+
 ## What this version does
 
 - Keeps your existing keyboard.
@@ -11,7 +53,7 @@ Android floating-bubble dictation, transcribed by Whisper on your own computer (
 - Tap to record, then ✓ to finish; hold to record and release to finish; X cancels.
 - Shows a live microphone waveform and an Android recording notification.
 - Replaces Done with a spinner and “Transcribing” immediately after submission; only Cancel remains active until the result arrives.
-- Sends 16-kHz mono PCM WAV over your encrypted Tailscale connection.
+- Sends 16-kHz mono PCM WAV over your encrypted Tailscale connection or the optional Direct transport.
 - Transcribes with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a Whisper model on your computer. If the computer already uses Voxtype for desktop dictation, the bridge can use that instead, with the host’s existing Voxtype configuration: model, language, local engine, spoken punctuation, word replacements, and configured post-processing command. No separate phone profile is created.
 - Removes pause ellipses (`...` / `…`) locally after transcription, without rewriting words or changing ordinary sentence punctuation and paragraph breaks.
 - Inserts through Android’s accessibility editing connection at the original selection, preserving actual surrounding text. Placeholder strings exposed as accessibility text are never copied into the editor. Your existing keyboard remains selected; native paste is the fallback when an editing connection is unavailable.
@@ -29,13 +71,19 @@ Open **Private Flow → Microphone** to add microphones in preference order, the
 
 ## Build
 
-Requires JDK 17 or 21 and Android SDK platform/build tools 35. The Gradle wrapper supplies Gradle 8.13. Set `ANDROID_HOME` to your SDK directory or add `sdk.dir=/path/to/Android/sdk` in an untracked `local.properties`.
+Requires JDK 21, Android SDK platform 36, build tools 35, NDK 28.2.13676358 and Node 22+ with npm. The Gradle wrapper supplies Gradle 8.13. Set `ANDROID_HOME` to your SDK directory or add `sdk.dir=/path/to/Android/sdk` in an untracked `local.properties`.
 
 ```
-./gradlew :app:assembleDebug :app:lintDebug
+(cd pear && npm ci --ignore-scripts)
+./gradlew -PdirectPreview :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 ```
 
-The sideloadable APK is at `app/build/outputs/apk/debug/app-debug.apk`.
+The sideloadable APK is at `app/build/outputs/apk/debug/app-debug.apk`. The flag selects
+`dev.privateflow.direct`; omit it for the regular app ID. Run `npm --prefix pear test`
+for offline protocol tests. To test real discovery, pairing, health, speech and code replay
+with two Bare peers on one computer, use `uv run --no-project python scripts/verify_direct.py
+/path/to/non-sensitive-speech.wav` (16 kHz mono PCM16). This test contacts the public DHT
+and uses a temporary identity. It is not an Android or carrier-network test.
 
 ## Set up your computer
 

@@ -45,12 +45,12 @@ def write_private(path, text):
     os.chmod(temporary, 0o600)
     temporary.replace(path)
 
-def new_pairing_code(state_dir):
+def new_pairing_code(state_dir, *, nbytes=4):
     """Issue a fresh single-use code, replacing any previous one. Shared through the
     state directory so `server.py pair` can rotate it without restarting the bridge."""
     state_dir = Path(state_dir)
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    code = secrets.token_hex(4)
+    code = secrets.token_hex(nbytes)
     write_private(state_dir / 'pairing.json', json.dumps({'code': code, 'expires': time.time() + PAIRING_SECONDS}))
     (state_dir / 'pairing-code').unlink(missing_ok=True)  # pre-0.6 location
     return code
@@ -108,19 +108,26 @@ def pair_command(argv):
 
 class BridgeServer(ThreadingHTTPServer):
     daemon_threads = True
-    def __init__(self, address, state_dir, config=None, engine=None):
+    def __init__(self, address, state_dir, config=None, engine=None, *, direct=False, issue_code=True):
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(self.state_dir, 0o700)
         self.tokens_file = self.state_dir / 'devices.json'
         self.tokens = json.loads(self.tokens_file.read_text()) if self.tokens_file.exists() else []
-        self.pair_code = new_pairing_code(self.state_dir)
+        if direct and not issue_code:
+            clear_pairing_code(self.state_dir)
+            self.pair_code = ''
+        else:
+            self.pair_code = new_pairing_code(self.state_dir, nbytes=16 if direct else 4)
         self.pair_attempts = {}
         self.lock = threading.Lock()
         self.transcription = threading.BoundedSemaphore(1)
         self.engine = engine or make_engine('auto', config)
         super().__init__(address, Handler)
         self.endpoint = f'http://{address[0]}:{self.server_port}'
+        if direct:
+            # The Direct supervisor advertises only its public key, never this internal port.
+            return
         write_private(self.state_dir / 'endpoint', self.endpoint)
         print(f'Private Flow bridge: {self.endpoint}', flush=True)
         print(f'Transcription: {self.engine.describe()}', flush=True)
@@ -250,6 +257,14 @@ class Handler(BaseHTTPRequestHandler):
             clear_pairing_code(self.server.state_dir)
         self.reply(200, {'token': token})
 
+def add_engine_arguments(parser):
+    parser.add_argument('--engine', choices=['auto', 'whisper.cpp', 'voxtype'], default='auto',
+                        help='auto: Voxtype if installed, otherwise whisper.cpp')
+    parser.add_argument('--model', help='whisper.cpp model file (default: first model in ~/.local/share/private-flow/models)')
+    parser.add_argument('--whisper-cli', help='Path to whisper-cli (default: found on PATH)')
+    parser.add_argument('--language', help="whisper.cpp language code, or 'auto' (default: auto; 'en' for .en models)")
+    parser.add_argument('--config', help='Voxtype only: override the config path (default: your normal Voxtype configuration)')
+
 if __name__ == '__main__':
     if sys.argv[1:2] == ['pair']:
         pair_command(sys.argv[2:])
@@ -262,12 +277,7 @@ if __name__ == '__main__':
     parser.add_argument('--bind', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=8767)
     parser.add_argument('--state-dir', default=str(Path(os.environ.get('XDG_DATA_HOME') or Path.home()/'.local'/'share')/'private-flow'))
-    parser.add_argument('--engine', choices=['auto', 'whisper.cpp', 'voxtype'], default='auto',
-                        help='auto: Voxtype if installed, otherwise whisper.cpp')
-    parser.add_argument('--model', help='whisper.cpp model file (default: first model in ~/.local/share/private-flow/models)')
-    parser.add_argument('--whisper-cli', help='Path to whisper-cli (default: found on PATH)')
-    parser.add_argument('--language', help="whisper.cpp language code, or 'auto' (default: auto; 'en' for .en models)")
-    parser.add_argument('--config', help='Voxtype only: override the config path (default: your normal Voxtype configuration)')
+    add_engine_arguments(parser)
     args = parser.parse_args()
     address = ipaddress.ip_address(args.bind)
     if not address.is_loopback and address not in ipaddress.ip_network('100.64.0.0/10'):

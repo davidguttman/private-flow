@@ -20,6 +20,9 @@ __pycache__/
 keystore.properties
 devices.json
 pairing-code
+pairing.json
+direct.lock
+seed
 
 # Private recordings and derived audio fixtures stay local
 *.[wW][aA][vV]
@@ -35,3 +38,4 @@ pairing-code
 *.[aA][iI][fF]
 *.[aA][iI][fF][fF]
 *.[wW][eE][bB][mM]
+/pear/node_modules/

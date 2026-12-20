@@ -1,0 +1,14 @@
+[Unit]
+Description=Private Flow resident local Whisper model
+Requires=private-flow-voxtype.socket
+After=private-flow-voxtype.socket
+
+[Service]
+ExecStart=%h/.local/libexec/private-flow-voxtype %h/.config/voxtype/config.toml
+NoNewPrivileges=yes
+UMask=0077
+RestrictAddressFamilies=AF_UNIX
+LimitCORE=0
+# The inference libraries can log private dictation. Never forward their output.
+StandardOutput=null
+StandardError=null

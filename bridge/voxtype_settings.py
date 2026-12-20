@@ -18,9 +18,10 @@ def default_config_path():
 def read_settings(path):
     import tomllib  # Python 3.11+; imported here so the Whisper engine also runs on older Pythons
     try:
-        source=Path(path).read_text()
+        # The worker compares a digest of these exact bytes (including CRLF).
+        source=Path(path).read_bytes().decode('utf-8')
         settings=tomllib.loads(source)
-    except (OSError,tomllib.TOMLDecodeError) as error:
+    except (OSError,UnicodeDecodeError,tomllib.TOMLDecodeError) as error:
         raise SettingsError('Could not load the existing Voxtype configuration') from error
     engine=settings.get('engine','whisper')
     local_engines={'whisper','parakeet','moonshine','sensevoice','paraformer','dolphin','omnilingual'}

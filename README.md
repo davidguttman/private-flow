@@ -182,6 +182,8 @@ python3 bridge/server.py model download base.en   # fetch + verify a model
 
 ### Voxtype engine
 
+For faster repeated phone dictation on Linux, see the [optional resident Voxtype worker](bridge/systemd/). Direct and Tailscale can share one warm Whisper model. With voice activity detection enabled, a recording Voxtype identifies as silence returns empty text instead of an error, even without the worker.
+
 By default the bridge reads `$XDG_CONFIG_HOME/voxtype/config.toml` (normally `~/.config/voxtype/config.toml`) on every request. Changes to that normal configuration apply to the next phone dictation. `--config /path/to/config.toml` is only an explicit override. The old bridge-only config is now a test fixture, not an application default.
 
 Because Voxtype 0.6.0’s file command skips its daemon text stage, the bridge applies the configured spoken punctuation, explicit replacement dictionary, and `output.post_process` command before the requested pause-ellipsis cleanup. Desktop typing, clipboard delivery, hotkeys, and pre/post-output hooks are not run on the computer; text is returned to the phone. Configured post-processing commands run as configured, so keep those commands local for private processing. Remote transcription backends are rejected rather than silently sending phone audio elsewhere.

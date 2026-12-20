@@ -1,0 +1,15 @@
+[package]
+name = "private-flow-voxtype"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[features]
+gpu-hipblas = ["voxtype/gpu-hipblas"]
+
+[dependencies]
+listenfd = "1"
+sha2 = "0.10"
+toml = "0.8"
+voxtype = { git = "https://github.com/peteonrails/voxtype", rev = "05abcfd7a1583a57214f8f719e76f112b527a6ee" }

@@ -1,0 +1,10 @@
+[Unit]
+Description=Private Flow local Voxtype socket
+
+[Socket]
+ListenStream=%t/private-flow-voxtype.sock
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

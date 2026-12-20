@@ -5,11 +5,18 @@
 
 Each engine is given a private scratch directory holding the request WAV and returns plain text.
 """
+import hashlib
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
+import stat
+import struct
 import subprocess
+import sys
+import time
+import wave
 
 class EngineError(RuntimeError):
     """Configuration/runtime problem the phone should show as 'computer can't transcribe'."""
@@ -89,6 +96,54 @@ def clean_whisper_output(stdout):
     lines = [line.strip() for line in stdout.splitlines()]
     return ' '.join(line for line in lines if line and not _NON_SPEECH.match(line))
 
+def _remaining(deadline):
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise subprocess.TimeoutExpired('voxtype', 110)
+    return seconds
+
+def _worker_transcript(wav_path, config_source, settings, deadline):
+    """Return text (including silence), or None to use the local CLI instead."""
+    path = os.environ.get('PRIVATE_FLOW_VOXTYPE_SOCKET', '')
+    whisper = settings.get('whisper', {})
+    if (sys.platform != 'linux' or not os.path.isabs(path) or 'VOXTYPE_MODEL' in os.environ
+            or settings.get('engine', 'whisper') != 'whisper'
+            or whisper.get('on_demand_loading') or whisper.get('gpu_isolation')):
+        return None
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            return None
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(_remaining(deadline))
+            conn.connect(path)
+            # Check the actual peer too: the path could have changed since lstat.
+            credentials = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+            if struct.unpack('iII', credentials)[1] != os.geteuid():
+                return None
+            # The HTTP handler has already validated the format and duration.
+            with wave.open(str(wav_path), 'rb') as audio:
+                pcm = audio.readframes(audio.getnframes())
+            digest = hashlib.sha256(config_source.encode('utf-8')).digest()
+            conn.settimeout(_remaining(deadline))
+            conn.sendall(digest + struct.pack('<I', len(pcm)) + pcm)
+            reply = bytearray()
+            while len(reply) <= 7 + 1024 * 1024:
+                conn.settimeout(_remaining(deadline))
+                chunk = conn.recv(65536)
+                if not chunk:
+                    if (len(reply) >= 7 and reply.startswith(b'OK\n')
+                            and struct.unpack_from('<I', reply, 3)[0] == len(reply) - 7):
+                        return reply[7:].decode('utf-8')
+                    break
+                reply.extend(chunk)
+    except TimeoutError as error:
+        # Work may still be in flight. Don't run inference a second time.
+        raise subprocess.TimeoutExpired('voxtype', 110) from error
+    except (OSError, UnicodeDecodeError):
+        pass  # Worker missing, unsupported config, or malformed reply.
+    return None
+
 class VoxtypeEngine:
     name = 'voxtype'
 
@@ -105,19 +160,32 @@ class VoxtypeEngine:
     def transcribe(self, wav_path, directory):
         from voxtype_settings import read_settings, apply_text_settings
         config_source, settings = read_settings(self.config)
+        deadline = time.monotonic() + 110
+        text = _worker_transcript(wav_path, config_source, settings, deadline)
+        if text is None:
+            text = self._transcribe_cli(wav_path, directory, config_source, deadline)
+        text = text.strip()
+        return apply_text_settings(text, settings) if text else ''
+
+    def _transcribe_cli(self, wav_path, directory, config_source, deadline):
         # Snapshot the existing settings for this request, not a second profile. This also
         # prevents changes between privacy validation and the Voxtype process reading them.
         snapshot = Path(directory)/'voxtype.toml'
-        snapshot.write_text(config_source)
+        snapshot.write_text(config_source, encoding='utf-8')
         os.chmod(snapshot, 0o600)
         cmd = [self.binary, '-q', '--config', str(snapshot), 'transcribe', str(wav_path)]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=110)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=_remaining(deadline))
         if result.returncode:
             raise EngineError('Local Voxtype transcription failed')
         preamble, separator, text = result.stdout.partition('\n\n')
+        # Voxtype 0.6.0 VAD exits successfully before printing a transcript separator.
+        if not separator and re.fullmatch(
+                r'Loading audio file: .+\nAudio format: .+\nProcessing .+\n'
+                r'VAD: .+\nNo speech detected, skipping transcription\.\n?', preamble):
+            return ''
         if not separator or not preamble.startswith('Loading audio file:') or 'Processing ' not in preamble:
             raise EngineError('Unexpected Voxtype output format')
-        return apply_text_settings(text.strip(), settings)
+        return text
 
 def make_engine(kind='auto', config=None, model=None, binary=None, language=None):
     """auto = Voxtype if it's installed (keeps existing desktop settings), otherwise whisper.cpp."""

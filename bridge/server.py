@@ -108,13 +108,17 @@ def pair_command(argv):
 
 class BridgeServer(ThreadingHTTPServer):
     daemon_threads = True
-    def __init__(self, address, state_dir, config=None, engine=None, *, direct=False):
+    def __init__(self, address, state_dir, config=None, engine=None, *, direct=False, issue_code=True):
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(self.state_dir, 0o700)
         self.tokens_file = self.state_dir / 'devices.json'
         self.tokens = json.loads(self.tokens_file.read_text()) if self.tokens_file.exists() else []
-        self.pair_code = new_pairing_code(self.state_dir, nbytes=16 if direct else 4)
+        if direct and not issue_code:
+            clear_pairing_code(self.state_dir)
+            self.pair_code = ''
+        else:
+            self.pair_code = new_pairing_code(self.state_dir, nbytes=16 if direct else 4)
         self.pair_attempts = {}
         self.lock = threading.Lock()
         self.transcription = threading.BoundedSemaphore(1)

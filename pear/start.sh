@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Private Flow Direct preview: no system service or Tailscale setup.
+# Private Flow Direct: no Tailscale setup required.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 if command -v uv >/dev/null; then
@@ -10,7 +10,7 @@ else
   echo 'Install Python 3.9+ or uv to start Private Flow Direct.' >&2
   exit 1
 fi
-if [[ "${1:-}" != --help && "${1:-}" != -h ]]; then
+if [[ "${1:-}" != pair && "${1:-}" != --help && "${1:-}" != -h ]]; then
   if ! command -v node >/dev/null || ! command -v npm >/dev/null; then
     echo 'Install Node.js with npm to set up the Bare runtime.' >&2
     exit 1

@@ -1,4 +1,4 @@
-"""Direct preview tests. Use a dummy subprocess, never the public DHT."""
+"""Direct tests. Use a dummy subprocess, never the public DHT."""
 import contextlib
 import hashlib
 import http.client
@@ -53,10 +53,12 @@ class DirectTests(unittest.TestCase):
                 self.fail('Silently rotated the Direct identity')
         self.assertEqual(path.read_bytes(), b'truncated')
 
-    def fake_host(self, program, interrupt=False):
+    def fake_host(self, program, interrupt=False, on_ready=None):
         class Peer(subprocess.Popen):
             def wait(self, timeout=None):
                 if interrupt and timeout is None and self.poll() is None:
+                    if on_ready:
+                        on_ready()
                     raise KeyboardInterrupt
                 return super().wait(timeout)
 
@@ -74,6 +76,7 @@ class DirectTests(unittest.TestCase):
 
     def assert_stopped(self):
         self.assertIsNotNone(self.child.poll())
+        self.assertFalse((self.state / 'pair.sock').exists())
         self.assertFalse((self.state / 'pairing.json').exists())
         with self.assertRaises(OSError):
             socket.create_connection(('127.0.0.1', self.port), timeout=1).close()
@@ -107,6 +110,59 @@ class DirectTests(unittest.TestCase):
         self.assertIn('pear://' + KEY, output.getvalue())
         self.assertNotIn('http://', output.getvalue())
         self.assert_stopped()
+
+    def test_service_issues_codes_only_on_request(self):
+        self.state.mkdir(mode=0o700)
+        previous_code = server.new_pairing_code(self.state, nbytes=16)
+        service_output = io.StringIO()
+        codes = []
+
+        def check_service():
+            self.assertFalse((self.state / 'pairing.json').exists())
+            self.assertFalse((self.state / 'endpoint').exists())
+            for options in (['--no-qr'], ['--light-terminal']):
+                result = io.StringIO()
+                with contextlib.redirect_stdout(result), patch.object(direct, 'render_qr', return_value='QR') as qr:
+                    direct.pair_command(['--state-dir', str(self.state), *options])
+                code = server.read_pairing_code(self.state)
+                self.assertRegex(code, '^[0-9a-f]{32}$')
+                self.assertNotIn(code, [previous_code, *codes])
+                codes.append(code)
+                self.assertIn('pear://' + KEY, result.getvalue())
+                self.assertIn(code, result.getvalue())
+                self.assertIn('12345678…90abcdef', result.getvalue())
+                if '--no-qr' in options:
+                    qr.assert_not_called()
+                else:
+                    qr.assert_called_once_with(server.pairing_link('pear://' + KEY, code), True)
+            for code, expected in [(previous_code, 403), (codes[0], 403), (codes[1], 200), (codes[1], 403)]:
+                with contextlib.closing(http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)) as client:
+                    client.request('POST', '/pair', json.dumps({'code': code}))
+                    self.assertEqual(client.getresponse().status, expected)
+
+        args = direct.arguments(['--state-dir', str(self.state), '--service'])
+        with self.fake_host(f'import time; print("{KEY}", flush=True); time.sleep(15)', True, check_service), \
+                contextlib.redirect_stdout(service_output), self.assertRaises(KeyboardInterrupt):
+            direct.run(args, self.engine)
+        self.assertEqual(len(codes), 2)
+        for secret in [previous_code, *codes, KEY, 'Manual pairing:']:
+            self.assertNotIn(secret, service_output.getvalue())
+        self.assert_stopped()
+        with self.assertRaisesRegex(RuntimeError, 'not running'):
+            direct.pair_command(['--state-dir', str(self.state)])
+        self.assertFalse((self.state / 'pairing.json').exists())
+
+    def test_pair_without_running_direct_never_changes_state(self):
+        with self.assertRaises(RuntimeError):
+            direct.pair_command(['--state-dir', str(self.state)])
+        self.assertFalse(self.state.exists())
+        normal = self.data / 'private-flow'
+        normal.mkdir(mode=0o700)
+        (normal / 'endpoint').write_text('http://127.0.0.1:8767')
+        code = server.new_pairing_code(normal)
+        with self.assertRaises(RuntimeError):
+            direct.pair_command(['--state-dir', str(normal)])
+        self.assertEqual(server.read_pairing_code(normal), code)
 
     def test_invalid_startup_never_shows_code(self):
         with self.fake_host('print("not a public key")'), \

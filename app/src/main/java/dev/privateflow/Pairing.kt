@@ -50,6 +50,8 @@ object Pairing {
     /** Blocking. Exchanges a one-time code for a device token and saves the connection. */
     fun pair(context: Context, endpoint: String, code: String) {
         val link = PairingLink.fromInput(endpoint, code)
+        val prefs = context.getSharedPreferences("connection", Context.MODE_PRIVATE)
+        val beforePairing = prefs.all
         val result = try {
             Bridge.request(context, link.endpoint, "/pair", JSONObject().put("code", link.code).toString().toByteArray(), null, "application/json")
         } catch (e: IOException) {
@@ -57,8 +59,8 @@ object Pairing {
                 else "Make sure the bridge is running and both devices are on Tailscale."
             throw IllegalStateException("Couldn't reach ${link.host}. $advice", e)
         }
-        val token = JSONObject(result).getString("token")
-        context.getSharedPreferences("connection", Context.MODE_PRIVATE).edit().putString("url", link.endpoint).putString("token", token).apply()
+        val token = JSONObject(result).opt("token") as? String ?: error("Missing device token")
+        Connections.save(prefs, link.endpoint, token, beforePairing)
     }
 
     /**

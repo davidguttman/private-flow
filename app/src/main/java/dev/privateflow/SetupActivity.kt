@@ -28,7 +28,7 @@ class SetupActivity : Activity() {
     companion object {
         const val EXTRA_STEP = "step"
         const val STEP_WELCOME = 0; const val STEP_COMPUTER = 1; const val STEP_PERMISSIONS = 2; const val STEP_DONE = 3
-        const val SETUP_GUIDE = "https://github.com/davidguttman/private-flow/tree/pear-pair#direct-preview"
+        const val SETUP_GUIDE = "https://github.com/davidguttman/private-flow#direct"
         fun prefs(c: Context) = c.getSharedPreferences("setup", Context.MODE_PRIVATE)
         fun markDone(c: Context) = prefs(c).edit().putBoolean("done", true).apply()
         fun isDone(c: Context) = prefs(c).getBoolean("done", false)
@@ -50,7 +50,7 @@ class SetupActivity : Activity() {
     private var typedCode = ""  // Play services downloading the scanner
 
     private val connection get() = getSharedPreferences("connection", MODE_PRIVATE)
-    private val paired get() = connection.contains("token")
+    private val paired get() = Connections.read(connection).active != null
     private fun micGranted() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     private fun bubbleGranted() = Settings.canDrawOverlays(this)
     private fun accessibilityOn() = FlowAccessibilityService.instance != null
@@ -140,7 +140,7 @@ class SetupActivity : Activity() {
         content.addView(BubbleGlyph(this@SetupActivity), lp(dp(64), dp(64), top = 40))
         content.addView(headline("Dictate anywhere.\nTranscribed at home."), lp(top = 32))
         content.addView(body("Private Flow sends your voice to your own computer to be transcribed, never to someone else's cloud service. Your keyboard stays the same; a small bubble appears beside text fields."), lp(top = 16))
-        content.addView(body("Run the Private Flow bridge on your computer. Connect with Tailscale, or try Direct (preview) without a VPN."), lp(top = 12))
+        content.addView(body("Run the Private Flow bridge on your computer. Use Direct without a VPN, or connect over Tailscale."), lp(top = 12))
         bottom(
             pill("Get started") { go(if (paired) STEP_PERMISSIONS.takeIf { !allPermissions() } ?: STEP_DONE else STEP_COMPUTER) },
             pill("How to set up your computer", "quiet") { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SETUP_GUIDE))) },
@@ -154,7 +154,7 @@ class SetupActivity : Activity() {
             content.addView(headline("Pair with this computer?"), lp(top = 24))
             content.addView(body(if (link.direct) PairingLink.DIRECT_CONFIRM else "Only continue if you just ran private-flow pair on your own computer. Your voice will be sent here to be transcribed."), lp(top = 14))
             content.addView(card().apply {
-                addView(text(if (link.direct) "Direct (preview) · fingerprint" else "Computer", 13f, Palette.faint, 600))
+                addView(text(if (link.direct) "Direct · fingerprint" else "Computer", 13f, Palette.faint, 600))
                 addView(text(link.host, 20f, Palette.ink, 600), lp(top = 4))
             }, lp(top = 24))
             error?.let { content.addView(text(it, 14f, Palette.warn), lp(top = 14)) }
@@ -165,7 +165,7 @@ class SetupActivity : Activity() {
             return@with
         }
         val endpoint = connection.getString("url", "")!!
-        val computer = if (Bridge.isDirect(endpoint)) "Direct (preview) · ${Bridge.displayHost(endpoint)}" else Bridge.displayHost(endpoint)
+        val computer = if (Bridge.isDirect(endpoint)) "Direct · ${Bridge.displayHost(endpoint)}" else Bridge.displayHost(endpoint)
         if (paired && !changingComputer && !manual && !justPaired && error == null) {
             content.addView(headline("Already paired"), lp(top = 24))
             content.addView(body("This phone is paired with $computer."), lp(top = 14))
@@ -185,11 +185,11 @@ class SetupActivity : Activity() {
         content.addView(headline("Pair your computer"), lp(top = 24))
         content.addView(body("On your computer, run one of these commands in a terminal."), lp(top = 14))
         content.addView(card().apply {
-            addView(text("Tailscale · same network on both devices", 14f, Palette.ink, 500))
-            addView(mono("private-flow pair"), lp(-2, -2, top = 8))
-            addView(divider(), lp(-1, 1, top = 14, bottom = 14))
-            addView(text("Direct (preview) · no VPN needed", 14f, Palette.ink, 500))
+            addView(text("Direct · no VPN needed", 14f, Palette.ink, 500))
             addView(mono("./pear/start.sh"), lp(-2, -2, top = 8))
+            addView(divider(), lp(-1, 1, top = 14, bottom = 14))
+            addView(text("Tailscale · optional", 14f, Palette.ink, 500))
+            addView(mono("private-flow pair"), lp(-2, -2, top = 8))
         }, lp(top = 16))
         content.addView(body(if (manual) "Enter the address and code it prints." else "Scan the QR code it shows."), lp(top = 14))
         if (manual) {
@@ -199,7 +199,7 @@ class SetupActivity : Activity() {
             }
             val url = field("Address from your computer", "Bridge address").apply {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI; imeOptions = EditorInfo.IME_ACTION_NEXT; typeface = face(400)
-                setText(typedUrl ?: connection.getString("url", ""))
+                setText(typedUrl.orEmpty())
                 addTextChangedListener(watch { typedUrl = it })
             }
             val code = field("Code from your computer", "Pairing code").apply {
@@ -214,13 +214,13 @@ class SetupActivity : Activity() {
             error?.let { content.addView(text(it, 14f, Palette.warn), lp(top = 12)) }
             bottom(
                 pill(if (busy) "Pairing…" else "Pair with computer") { submit(url.text.toString(), code.text.toString()) }.apply { isEnabled = !busy },
-                pill("Scan QR code instead", "secondary") { manual = false; error = null; render() },
+                pill("Scan QR code instead", "secondary") { manual = false; error = null; render() }.apply { isEnabled = !busy },
             )
         } else {
             error?.let { content.addView(text(it, 14f, Palette.warn), lp(top = 14)) }
             bottom(
                 pill(if (busy) "Pairing…" else if (preparing) "Getting the scanner ready…" else "Scan QR code") { scan() }.apply { isEnabled = !busy && !preparing },
-                pill("Enter code manually", "secondary") { manual = true; error = null; render() },
+                pill("Enter code manually", "secondary") { manual = true; error = null; render() }.apply { isEnabled = !busy && !preparing },
             )
         }
     }

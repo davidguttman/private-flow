@@ -64,13 +64,6 @@ android {
         targetSdk = 35
         versionCode = 12
         versionName = "0.8.0"
-        val preview = providers.gradleProperty("directPreview").isPresent
-        if (preview) {
-            applicationIdSuffix = ".direct"
-            versionCode = 13
-            versionName = "0.9.0-direct.1"
-        }
-        manifestPlaceholders["flowName"] = if (preview) "Private Flow Direct" else "Private Flow"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     sourceSets.named("main") {

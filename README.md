@@ -2,15 +2,15 @@
 
 Android floating-bubble dictation, transcribed by Whisper on your own computer (macOS or Linux), never in the cloud.
 
-## Direct preview
+[Download the latest APK](https://github.com/davidguttman/private-flow/releases/latest) for Android 13+.
+**Update the regular Private Flow app in place.** Do not uninstall it: existing Tailscale
+pairings and preferences stay active. New users can start with Direct without installing a VPN.
 
-**No Tailscale account or port forwarding.** Install the **Private Flow Direct** preview APK
-on Android 13+ alongside your normal app. The preview has a separate Android application ID,
-permissions and pairing. If both bubbles appear, temporarily disable the original Private Flow
-accessibility service while trying Direct.
+## Direct
 
-On macOS or Linux, use the source from this preview, Python 3.9+ and Node 22+ with npm
-(to install and launch the pinned Bare runtime). **Skip the regular Tailscale installer.**
+Download the source from the same release and extract it on your Mac or Linux computer.
+You'll need Python 3.9+ (3.11+ for Voxtype) and Node 22+ with npm to set up the pinned
+Bare runtime. No Tailscale account, port forwarding or separate Android app is needed.
 
 - Already have Voxtype or a working Private Flow speech engine? Run `./pear/start.sh` in this checkout.
 - New Mac: install whisper.cpp with `brew install whisper-cpp`. On Linux install a
@@ -22,11 +22,30 @@ python3 bridge/server.py model download base.en
 ./pear/start.sh --engine whisper.cpp
 ```
 
-Leave the terminal open. In the preview app choose **Scan QR code**, scan the terminal,
+Leave the terminal open. In Private Flow choose **Scan QR code**, scan the terminal,
 compare the short fingerprint and tap **Pair**. Use `--light-terminal` for a light terminal.
 The code is private, single-use and expires in 15 minutes. Grant the app permissions,
 tap **Try it**, tap the text box, tap the bubble, speak and tap ✓.
 Ctrl+C stops the bridge. Restarting creates a new QR but keeps paired phones.
+To pair another phone while the bridge is running, use `./pear/start.sh pair` in a
+second terminal. For a service manager use `./pear/start.sh --service` instead of
+the interactive launch; it runs in the foreground without issuing or logging a code.
+Run the pairing command under the same user with the same state directory.
+
+### Switching connections
+
+Already paired? Choose **Your computer → Pair again** and scan the new code.
+The app saves one Direct and one [Tailscale](#tailscale) connection. Pairing selects
+the new connection and replaces only the saved connection of the same type. Use
+the switch under **Your computer** to go back without scanning again. No recording
+is automatically retried on another connection.
+
+If you tested the separate **Private Flow Direct** APK, turn off its accessibility
+service, turn **Private Flow** back on and pair Direct once in the regular app.
+Android keeps the two apps' credentials separate. After checking dictation you
+can remove the preview app.
+
+### How Direct works
 
 Direct uses [HyperDHT](https://docs.pears.com/p2p/how-to/connect-to-peers/) and an
 end-to-end encrypted Noise stream from the installed app to the computer's pinned key.
@@ -36,15 +55,15 @@ checks the peer identity derived from the 128-bit pairing secret or device crede
 before forwarding a request to its own loopback-only Python service. The service still
 verifies the one-time code or bearer token. Neither pairing data nor audio goes to the
 download site. No automatic HTTP downgrade, cloud transcription or relay fallback:
-some carrier networks and firewalls block direct UDP connections. Use the original
-Tailscale setup there. This experiment is not a production release.
+some carrier networks and firewalls block direct UDP connections. Use the optional
+Tailscale setup there.
 
 On the same network, a desktop firewall may drop the phone’s initial LAN packet.
 After an authorized handshake, the desktop can also initiate the encrypted stream.
 It tries one local HyperDHT ping (UDP 49737, one hop) only for a single matching
 private subnet candidate behind the same public IP. The normal connection attempt
 continues if there’s no answer. No new firewall rules or Android update are needed.
-To check connectivity without sending audio, tap **Check again** in the Direct app.
+To check connectivity without sending audio, tap **Check again** under **Your computer**.
 
 For troubleshooting, create an empty `trace-connections` file in the Direct state
 directory to print connection stages and network categories to stderr. Remove the
@@ -56,7 +75,7 @@ the desktop-first route with disposable peers and public discovery.
 Keep `~/.local/share/private-flow-direct/` (or the equivalent under XDG_DATA_HOME)
 private. It holds the desktop seed and hashed device tokens, separate from Tailscale.
 To revoke all Direct phones, stop Direct, remove only its `devices.json` and restart.
-The preview includes [third-party notices](third_party/direct/NOTICE.txt).
+Direct includes [third-party notices](third_party/direct/NOTICE.txt).
 
 ## What this version does
 
@@ -67,14 +86,14 @@ The preview includes [third-party notices](third_party/direct/NOTICE.txt).
 - Tap to record, then ✓ to finish; hold to record and release to finish; X cancels.
 - Shows a live microphone waveform and an Android recording notification.
 - Replaces Done with a spinner and “Transcribing” immediately after submission; only Cancel remains active until the result arrives.
-- Sends 16-kHz mono PCM WAV over your encrypted Tailscale connection or the optional Direct transport.
+- Sends 16-kHz mono PCM WAV over an encrypted Direct or Tailscale connection.
 - Transcribes with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a Whisper model on your computer. If the computer already uses Voxtype for desktop dictation, the bridge can use that instead, with the host’s existing Voxtype configuration: model, language, local engine, spoken punctuation, word replacements, and configured post-processing command. No separate phone profile is created.
 - Removes pause ellipses (`...` / `…`) locally after transcription, without rewriting words or changing ordinary sentence punctuation and paragraph breaks.
 - Inserts through Android’s accessibility editing connection at the original selection, preserving actual surrounding text. Placeholder strings exposed as accessibility text are never copied into the editor. Your existing keyboard remains selected; native paste is the fallback when an editing connection is unavailable.
 - Every nonblank insertion ends with an ASCII space, with the cursor after it—even before existing whitespace or punctuation. Mid-sentence, only the transcript's first letter is lowercased (including names, acronyms, and “I”); field/paragraph starts and positions after `. ! ?` retain the original case. Punctuation and existing editor contents are preserved. Context is read locally from the real editing connection; unavailable context preserves case, still adding the space. Blank transcripts do nothing.
 - If the field, selection, or existing content changes, copies the transcript instead of inserting into an unexpected destination.
 - Hides in password, number, date/time, and phone-number fields.
-- First-run setup wizard; pairs by scanning a QR code from `private-flow pair` (or typing the address and code). Single-use, 15-minute pairing codes and hashed per-device bearer credentials.
+- First-run setup wizard; pairs by scanning a QR code from `./pear/start.sh` or `private-flow pair` (or typing the address and code). Single-use, 15-minute pairing codes and hashed per-device bearer credentials.
 - No cloud fallback, analytics, transcript history, or audio persistence after the request completes.
 
 This is an independent implementation, not a patched Wispr APK. The bubble's colors, shapes, and controls use Wispr's official Android demonstration as a visual reference. Complete screen-by-screen or pixel-perfect parity is **not verified**. Local rewriting/polishing, banking-app exclusions, streaming text, and all manufacturer-specific background recovery are not implemented.
@@ -89,17 +108,18 @@ Requires JDK 21, Android SDK platform 36, build tools 35, NDK 28.2.13676358 and 
 
 ```
 (cd pear && npm ci --ignore-scripts)
-./gradlew -PdirectPreview :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 ```
 
-The sideloadable APK is at `app/build/outputs/apk/debug/app-debug.apk`. The flag selects
-`dev.privateflow.direct`; omit it for the regular app ID. Run `npm --prefix pear test`
+The sideloadable APK is at `app/build/outputs/apk/debug/app-debug.apk`. Run `npm --prefix pear test`
 for offline protocol tests. To test real discovery, pairing, health, speech and code replay
 with two Bare peers on one computer, use `uv run --no-project python scripts/verify_direct.py
 /path/to/non-sensitive-speech.wav` (16 kHz mono PCM16). This test contacts the public DHT
 and uses a temporary identity. It is not an Android or carrier-network test.
 
-## Set up your computer
+## Tailscale
+
+This is the optional VPN-based setup. Skip it if using [Direct](#direct).
 
 Private Flow transcribes on a computer you control: a Mac (Apple Silicon recommended), a Linux desktop, or a Linux server/VPS (see [Running on a VPS](#running-on-a-vps)). You need:
 
@@ -137,7 +157,7 @@ The quantized `large-v3-turbo-q5_0` model is deliberately not offered: on CPU it
 
 **Already use Voxtype?** If `voxtype` is installed, the installer uses it by default so phone dictation matches your desktop settings (model, replacements, post-processing). Pass `--engine whisper.cpp` to use whisper.cpp instead.
 
-### Pair a phone
+### Pair a phone over Tailscale
 
 1. Install the APK and open Private Flow. The setup wizard opens on first launch.
 2. On the computer, run `private-flow pair`. It prints a QR code plus the address and code in text.
@@ -148,7 +168,7 @@ Pairing codes are single-use and expire after 15 minutes. Run `private-flow pair
 
 Android may require **Allow restricted settings** from the app-info menu before enabling accessibility for a sideloaded APK.
 
-## Run the bridge by hand
+## Run the Tailscale bridge by hand
 
 Requires Python 3.9+ (3.11+ for the Voxtype engine) and no Python packages. QR codes use the vendored, MIT-licensed `bridge/qrcodegen.py`.
 
@@ -166,7 +186,7 @@ By default the bridge reads `$XDG_CONFIG_HOME/voxtype/config.toml` (normally `~/
 
 Because Voxtype 0.6.0’s file command skips its daemon text stage, the bridge applies the configured spoken punctuation, explicit replacement dictionary, and `output.post_process` command before the requested pause-ellipsis cleanup. Desktop typing, clipboard delivery, hotkeys, and pre/post-output hooks are not run on the computer; text is returned to the phone. Configured post-processing commands run as configured, so keep those commands local for private processing. Remote transcription backends are rejected rather than silently sending phone audio elsewhere.
 
-The bridge only accepts loopback or Tailscale CGNAT bind addresses. Do not expose this HTTP endpoint via public forwarding: transport encryption is provided by Tailscale. The Android app rejects ordinary unencrypted public/LAN endpoints and does not follow redirects. HTTP is allowed only for literal Tailscale CGNAT IPv4 addresses (`100.64.0.0/10`) and the local verification endpoints `127.0.0.1`, `localhost`, and `10.0.2.2`; DNS names require HTTPS. The same rule applies to addresses inside scanned QR codes and pairing links.
+The bridge only accepts loopback or Tailscale CGNAT bind addresses. Do not expose this HTTP endpoint via public forwarding: transport encryption for this HTTP setup is provided by Tailscale. The Android app rejects ordinary unencrypted public/LAN endpoints and does not follow redirects. HTTP is allowed only for literal Tailscale CGNAT IPv4 addresses (`100.64.0.0/10`) and the local verification endpoints `127.0.0.1`, `localhost`, and `10.0.2.2`; DNS names require HTTPS. The same rule applies to addresses inside scanned QR codes and pairing links.
 
 Pairing state lives in `~/.local/share/private-flow/` (mode 0700): `pairing.json` (current single-use code and expiry), `endpoint` (written at startup so `pair` knows the address), and `devices.json` (hashed device credentials). To invalidate all paired devices, remove `devices.json` while the bridge is not running, then relaunch it.
 

@@ -29,7 +29,7 @@ class MainActivity : Activity() {
     private var micRows: LinearLayout? = null
     private var micObserver: AutoCloseable? = null
     private var connectionState = "unchecked" // unchecked | checking | ok | failed
-    private var connectionError: String? = null
+    private var checkGeneration = 0
     private var pairing = false
     private var pairError: String? = null
     private var showPairForm = false
@@ -43,7 +43,7 @@ class MainActivity : Activity() {
     })
 
     private val connection get() = getSharedPreferences("connection", MODE_PRIVATE)
-    private val paired get() = connection.contains("token")
+    private val paired get() = Connections.read(connection).active != null
     private fun micGranted() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -159,9 +159,10 @@ class MainActivity : Activity() {
     private fun renderConnection(): Unit = with(ui) {
         connectionCard.removeAllViews()
         connectionCard.background = shape(Palette.card, 14); connectionCard.setPadding(dp(16), dp(16), dp(16), dp(16))
-        if (paired && !showPairForm) {
-            val endpoint = connection.getString("url", "")!!
-            val direct = Bridge.isDirect(endpoint)
+        val saved = Connections.read(connection)
+        if (saved.active != null && !showPairForm) {
+            val endpoint = saved.active.endpoint
+            val direct = saved.active.direct
             val tint = when (connectionState) { "ok" -> Palette.goodDot; "failed" -> Palette.warn; else -> Palette.faint }
             connectionCard.background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
                 intArrayOf(GradientDriver.mix(tint, Palette.card, .16f), Palette.card)).apply { cornerRadius = dp(14).toFloat() }
@@ -172,27 +173,41 @@ class MainActivity : Activity() {
             connectionCard.add(r)
             connectionCard.add(text(Bridge.displayHost(endpoint), 18f, Palette.ink, 600), lp(top = 12))
             val detail = when {
-                direct && connectionState == "failed" -> "Direct (preview) · Check that the bridge is running and both devices are online."
-                direct -> "Direct (preview) · encrypted connection"
+                direct && connectionState == "failed" -> "Direct · Check that the bridge is running and both devices are online."
+                direct -> "Direct · encrypted connection"
                 connectionState == "failed" -> "Make sure it's awake, the bridge is running, and you're on Tailscale."
                 else -> "Transcribed on your computer · over Tailscale"
             }
             connectionCard.add(text(detail, 13f, if (connectionState == "failed") Palette.warn else Palette.faint), lp(top = 4))
             val actions = row()
-            actions.add(pill("Check again", "secondary") { checkConnection() }.apply { contentDescription = "Check connection" }, lp(0, -2, 1f))
+            actions.add(pill("Check again", "secondary") { checkConnection() }.apply {
+                contentDescription = "Check connection"; isEnabled = connectionState != "checking"
+            }, lp(0, -2, 1f))
             actions.add(pill("Pair again", "secondary") { showPairForm = true; renderConnection() }, lp(0, -2, 1f, start = 10))
             connectionCard.add(actions, lp(top = 16))
+            val other = saved.other
+            if (other != null) {
+                val transport = if (other.direct) "Direct" else "Tailscale"
+                connectionCard.add(divider(), lp(-1, 1, top = 16))
+                connectionCard.add(text("Saved $transport · ${Bridge.displayHost(other.endpoint)}", 13f, Palette.muted), lp(top = 12))
+                connectionCard.add(pill("Switch to $transport", "secondary") {
+                    if (!Connections.switchTo(connection, other.endpoint)) toast("Connection changed. Check your saved computer.")
+                    checkConnection()
+                }, lp(top = 8))
+            } else if (!direct) {
+                connectionCard.add(text("Use Pair again to add Direct without losing your Tailscale pairing.", 13f, Palette.muted), lp(top = 12))
+            }
             return@with
         }
         if (!showManual) {
             connectionCard.add(text(if (paired) "Pair again" else "Connect your computer", 15f, Palette.ink, 600))
-            connectionCard.add(text("Scan the code from your computer. Run private-flow pair for Tailscale or ./pear/start.sh for Direct (preview).", 13f, Palette.faint), lp(top = 2))
+            connectionCard.add(text("Run ./pear/start.sh for Direct or private-flow pair for Tailscale, then scan the code. You can keep one computer per connection type.", 13f, Palette.faint), lp(top = 2))
             pairError?.let { connectionCard.add(text(it, 13f, Palette.warn), lp(top = 10)) }
             val actions = row()
             actions.add(pill(if (pairing) "Pairing…" else "Scan QR code") { scanToPair() }.apply { isEnabled = !pairing }, lp(0, -2, 1f))
-            actions.add(pill("Enter manually", "secondary") { showManual = true; pairError = null; renderConnection() }, lp(0, -2, 1f, start = 10))
+            actions.add(pill("Enter manually", "secondary") { showManual = true; pairError = null; renderConnection() }.apply { isEnabled = !pairing }, lp(0, -2, 1f, start = 10))
             connectionCard.add(actions, lp(top = 16))
-            if (paired) connectionCard.add(pill("Cancel", "quiet") { showPairForm = false; pairError = null; renderConnection() }, lp(-2, -2, top = 4))
+            if (paired) connectionCard.add(pill("Cancel", "quiet") { showPairForm = false; pairError = null; typedUrl = null; typedCode = ""; renderConnection() }.apply { isEnabled = !pairing }, lp(-2, -2, top = 4))
             return@with
         }
         connectionCard.add(text(if (paired) "Pair again" else "Connect your computer", 15f, Palette.ink, 600))
@@ -204,7 +219,7 @@ class MainActivity : Activity() {
             imeOptions = if (password) EditorInfo.IME_ACTION_DONE else EditorInfo.IME_ACTION_NEXT
             typeface = face(400) // password inputType resets to monospace; restore Inter after it
         }
-        val url = field("Address from your computer", false).apply { setText(typedUrl ?: connection.getString("url", "")); contentDescription = "Bridge address"; doAfter { typedUrl = it } }
+        val url = field("Address from your computer", false).apply { setText(typedUrl.orEmpty()); contentDescription = "Bridge address"; doAfter { typedUrl = it } }
         val code = field("Pairing code", true).apply { contentDescription = "Pairing code"; setText(typedCode); doAfter { typedCode = it } }
         connectionCard.add(text("Computer address", 14f, Palette.muted, 600), lp(top = 18, bottom = 8))
         connectionCard.add(url, lp(-1, dp(52)))
@@ -214,7 +229,7 @@ class MainActivity : Activity() {
         val actions = row()
         val pairButton = pill(if (pairing) "Pairing…" else "Pair with computer") { pair(url.text.toString(), code.text.toString()) }.apply { isEnabled = !pairing; alpha = if (pairing) .6f else 1f }
         actions.add(pairButton, lp(0, -2, 1f))
-        actions.add(pill("Back", "secondary") { showManual = false; pairError = null; renderConnection() }, lp(-2, -2, start = 8))
+        actions.add(pill("Back", "secondary") { showManual = false; pairError = null; renderConnection() }.apply { isEnabled = !pairing }, lp(-2, -2, start = 8))
         connectionCard.add(actions, lp(top = 18))
     }
 
@@ -225,7 +240,7 @@ class MainActivity : Activity() {
         if (link.direct) {
             android.app.AlertDialog.Builder(this)
                 .setTitle("Pair with this computer?")
-                .setMessage("${PairingLink.DIRECT_CONFIRM}\n\nDirect (preview) · ${link.host}")
+                .setMessage("${PairingLink.DIRECT_CONFIRM}\n\nDirect · ${link.host}")
                 .setPositiveButton("Pair") { _, _ -> confirmPair(link) }
                 .setNegativeButton("Cancel", null)
                 .show()
@@ -238,7 +253,11 @@ class MainActivity : Activity() {
         Thread {
             try {
                 Pairing.pair(this, link.endpoint, link.code)
-                runOnUiThread { pairing = false; showPairForm = false; showManual = false; typedCode = ""; typedUrl = null; connectionState = "ok"; toast("Paired. Speech stays on your computer."); refresh() }
+                runOnUiThread {
+                    pairing = false; showPairForm = false; showManual = false; typedCode = ""; typedUrl = null
+                    checkGeneration++; connectionState = "ok"
+                    toast("Paired. Speech stays on your computer."); refresh()
+                }
             } catch (e: Exception) { runOnUiThread { pairing = false; pairError = e.message ?: "Pairing failed"; renderConnection() } }
         }.start()
     }
@@ -251,11 +270,16 @@ class MainActivity : Activity() {
     }
 
     private fun checkConnection() {
-        if (!paired) return
+        val computer = Connections.read(connection).active ?: return
+        val generation = ++checkGeneration
         connectionState = "checking"; renderConnection()
         Thread {
-            val error = try { Bridge.health(this); null } catch (e: Exception) { e.message ?: "Not connected" }
-            runOnUiThread { connectionState = if (error == null) "ok" else "failed"; connectionError = error; renderConnection() }
+            val ok = try { Bridge.health(this, computer); true } catch (_: Exception) { false }
+            runOnUiThread {
+                if (generation != checkGeneration || isDestroyed) return@runOnUiThread
+                connectionState = if (ok) "ok" else "failed"
+                renderConnection()
+            }
         }.start()
     }
 
@@ -506,7 +530,7 @@ class MainActivity : Activity() {
     }
     override fun onResume() {
         super.onResume(); refresh()
-        if (paired && connectionState != "checking") checkConnection()
+        if (paired) checkConnection()
     }
     private fun refresh() {
         if (!::setupCard.isInitialized) return

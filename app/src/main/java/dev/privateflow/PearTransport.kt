@@ -6,6 +6,9 @@ import org.json.JSONObject
 
 /** One encrypted, public-key-pinned request. There is no auto-fallback to HTTP. */
 object PearTransport {
+    internal val deviceToken = Regex("[A-Za-z0-9_-]{43}")
+
+
     fun request(context: Context, endpoint: String, path: String, body: ByteArray?, token: String?): String {
         val key = endpoint.removePrefix("pear://")
         require(endpoint.startsWith("pear://") && key.matches(Regex("[a-f0-9]{64}")))
@@ -20,7 +23,7 @@ object PearTransport {
             JSONObject(requireNotNull(body).decodeToString()).getString("code").lowercase()
                 .also { require(it.matches(Regex("[0-9a-f]{32}"))) }
         } else {
-            requireNotNull(token).also { require(it.matches(Regex("[A-Za-z0-9_-]{43}"))) }
+            requireNotNull(token).also { require(deviceToken.matches(it)) }
         }
         val prefix = publicKey + op + credential.encodeToByteArray()
         val message = if (path == "/transcribe") prefix + requireNotNull(body) else prefix

@@ -52,14 +52,10 @@ object Bridge {
             return c.inputStream.bufferedReader().use { it.readText() }
         } finally { c.disconnect() }
     }
-    private fun pairedRequest(context: Context, path: String, body: ByteArray?): String {
-        // Read a single snapshot so re-pairing cannot send an old token to a new host.
-        val saved = context.getSharedPreferences("connection", Context.MODE_PRIVATE).all
-        val endpoint = saved["url"] as? String ?: error("Pair your computer in Private Flow first")
-        val token = saved["token"] as? String ?: error("Pair your computer in Private Flow first")
-        return request(context, endpoint, path, body, token)
+    internal fun health(context: Context, computer: Connection) {
+        request(context, computer.endpoint, "/health", null, computer.token)
     }
-    fun health(context: Context) { pairedRequest(context, "/health", null) }
-    fun transcribe(context: Context, wav: ByteArray): String =
-        JSONObject(pairedRequest(context, "/transcribe", wav)).getString("text")
+
+    internal fun transcribe(context: Context, computer: Connection, wav: ByteArray): String =
+        JSONObject(request(context, computer.endpoint, "/transcribe", wav, computer.token)).getString("text")
 }

@@ -37,6 +37,8 @@ class CaptureService:Service() {
         var lastActual: RecordingInput? = null
         try {
             if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED)error("Microphone permission is required")
+            val computer = Connections.read(getSharedPreferences("connection", MODE_PRIVATE)).active
+                ?: error("Pair your computer in Private Flow first")
             val preferences = MicrophoneInputs.configured(this) // Changes apply to the next dictation.
             var fallback = false
             var current: InputPreference? = null
@@ -95,7 +97,7 @@ class CaptureService:Service() {
                 if(!cancelled) {
                     MicrophoneInputs.report(InputCaptureStatus("transcribing", lastActual))
                     val removeFillers=getSharedPreferences("transcript",MODE_PRIVATE).getBoolean("remove_fillers",true)
-                    val text=TranscriptCleanup.clean(Bridge.transcribe(this,header.array()+data),removeFillers)
+                    val text=TranscriptCleanup.clean(Bridge.transcribe(this,computer,header.array()+data),removeFillers)
                     if(!cancelled)FlowAccessibilityService.instance?.captured(text,generation)
                 }
                 MicrophoneInputs.report(InputCaptureStatus("finished", lastActual))

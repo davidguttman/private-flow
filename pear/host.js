@@ -3,6 +3,9 @@
 const DHT = require('hyperdht')
 const fs = require('bare-fs')
 const net = require('bare-net')
+const os = require('bare-os')
+const enableLan = require('./lan-connect')
+const lanTarget = require('./lan-target')
 const path = require('bare-path')
 const { parse, identity, peerAllowed, frame, readFrame, MAX_REQUEST, MAX_RESPONSE } = require('./protocol')
 const [state, port] = Bare.argv.slice(2)
@@ -123,6 +126,8 @@ async function main () {
       return true
     }
   }, serve)
+  enableLan(server, dht, addresses =>
+    lanTarget(dht.localAddress()?.host, os.networkInterfaces(), addresses), trace)
   const keys = DHT.keyPair(seed)
   await server.listen(keys)
   console.log(keys.publicKey.toString('hex'))

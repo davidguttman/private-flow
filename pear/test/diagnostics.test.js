@@ -25,6 +25,7 @@ function harness () {
   }
   const modules = {
     hyperdht: DHT, './protocol': require('../protocol'), 'bare-path': require('node:path'),
+    'bare-os': require('node:os'), './lan-target': require('../lan-target'), './lan-connect': require('../lan-connect'),
     'bare-net': { createConnection: () => ({
       write () {}, destroy () {},
       async * [Symbol.asyncIterator] () { yield Buffer.from('HTTP/1.0 200 OK\r\nContent-Length: 6\r\n\r\nsecret') }

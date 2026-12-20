@@ -39,6 +39,20 @@ download site. No automatic HTTP downgrade, cloud transcription or relay fallbac
 some carrier networks and firewalls block direct UDP connections. Use the original
 Tailscale setup there. This experiment is not a production release.
 
+On the same network, a desktop firewall may drop the phone’s initial LAN packet.
+After an authorized handshake, the desktop can also initiate the encrypted stream.
+It tries one local HyperDHT ping (UDP 49737, one hop) only for a single matching
+private subnet candidate behind the same public IP. The normal connection attempt
+continues if there’s no answer. No new firewall rules or Android update are needed.
+To check connectivity without sending audio, tap **Check again** in the Direct app.
+
+For troubleshooting, create an empty `trace-connections` file in the Direct state
+directory to print connection stages and network categories to stderr. Remove the
+file to stop tracing. It does not log addresses, credentials, audio or transcripts.
+The LAN shortcut uses internals of the pinned HyperDHT version. After upgrades,
+run `cd pear && npm test && node_modules/.bin/bare test/live-lan.js` to verify
+the desktop-first route with disposable peers and public discovery.
+
 Keep `~/.local/share/private-flow-direct/` (or the equivalent under XDG_DATA_HOME)
 private. It holds the desktop seed and hashed device tokens, separate from Tailscale.
 To revoke all Direct phones, stop Direct, remove only its `devices.json` and restart.

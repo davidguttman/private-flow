@@ -7,6 +7,26 @@ const path = require('bare-path')
 const { parse, identity, peerAllowed, frame, readFrame, MAX_REQUEST, MAX_RESPONSE } = require('./protocol')
 const [state, port] = Bare.argv.slice(2)
 
+// Opt in/out without restarting. Never log addresses, keys, content or raw errors.
+function trace (label) {
+  try {
+    if (fs.existsSync(path.join(state, 'trace-connections'))) console.error('Direct: ' + label())
+  } catch {} // Diagnostics must not change whether a connection succeeds.
+}
+
+function network (host) {
+  if (/^(10|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(host)) return 'lan'
+  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return 'cgnat'
+  return 'other'
+}
+
+function handshakeLabel (host, client, addresses = []) {
+  const match = !host || !client ? 'unknown' : host === client ? 'same' : 'different'
+  const types = addresses.map(addr => network(addr.host))
+  const candidates = ['lan', 'cgnat'].filter(type => types.includes(type)).join('+') || 'neither'
+  return 'handshake accepted public=' + match + ' candidates=' + candidates
+}
+
 function load (name, missing) {
   try {
     return JSON.parse(fs.readFileSync(path.join(state, name), 'utf8'))
@@ -72,16 +92,19 @@ async function serve (socket) {
   })
   try {
     if (active > 4) return socket.destroy()
+    trace(() => 'stream open route=' + network(socket.rawStream?.remoteHost))
     const request = parse(await readFrame(socket, MAX_REQUEST))
     clearTimeout(deadline)
     if (!identity(request.secret).publicKey.equals(socket.remotePublicKey) ||
         !allowed(socket.remotePublicKey)) return socket.destroy()
+    trace(() => 'request validated')
     deadline = setTimeout(() => socket.destroy(), 120000)
     const response = await forward(request)
     if (socket.destroyed) return
     clearTimeout(deadline)
     deadline = setTimeout(() => socket.destroy(), 10000)
     socket.end(frame(response))
+    trace(() => 'response queued')
   } catch {
     socket.destroy()
   }
@@ -91,7 +114,15 @@ async function main () {
   const seed = fs.readFileSync(path.join(state, 'seed'))
   if (seed.length !== 32 || !/^[0-9]{1,5}$/.test(port)) throw new Error('Invalid Direct host configuration')
   const dht = new DHT({ ephemeral: true })
-  const server = dht.createServer({ firewall: key => !allowed(key), accept: () => active < 4 }, serve)
+  const server = dht.createServer({
+    firewall: key => !allowed(key),
+    // HyperDHT runs accept only after the firewall has authorized this peer.
+    accept (key, payload, clientAddress) {
+      if (active >= 4) return false
+      trace(() => handshakeLabel(dht.host, clientAddress?.host, payload.addresses4))
+      return true
+    }
+  }, serve)
   const keys = DHT.keyPair(seed)
   await server.listen(keys)
   console.log(keys.publicKey.toString('hex'))

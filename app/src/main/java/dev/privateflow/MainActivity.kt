@@ -439,17 +439,31 @@ class MainActivity : Activity() {
             rows.add(order)
             if (preferences.isNotEmpty()) rows.add(pill("Use only Automatic", "quiet") { save(emptyList()) }, lp(-2, -2, top = 4))
 
-            // Only Bluetooth microphones have a connection wait to cover.
+            // Only Bluetooth microphones have a connection wait.
             if (preferences.any { MicrophoneInputs.bluetooth(it.identity.type) }) {
-                val r = row().apply { background = shape(Palette.card, 14); setPadding(dp(16), dp(12), dp(16), dp(12)) }
-                val c = column()
-                c.add(text("Use phone mic while connecting", 15f, Palette.ink, 600))
-                c.add(text("Catches your first words before Bluetooth is ready. When off, wait for the green dot to speak.", 13f, Palette.faint), lp(top = 2))
-                r.add(c, lp(0, -2, 1f))
-                r.add(toggle("Use phone mic while connecting", MicrophoneInputs.coversConnectGap(this@MainActivity)) { on ->
-                    MicrophoneInputs.setCoversConnectGap(this@MainActivity, on)
-                }, lp(-2, -2, start = 12))
-                rows.add(r, lp(top = 12))
+                val options = column().apply { background = shape(Palette.card, 14); setPadding(dp(16), dp(2), dp(16), dp(2)) }
+                fun option(title: String, detail: String, switch: Switch) {
+                    if (options.childCount > 0) options.add(divider(), lp(-1, 1))
+                    val r = row().apply { setPadding(0, dp(12), 0, dp(12)) }
+                    val c = column()
+                    c.add(text(title, 15f, Palette.ink, 600))
+                    c.add(text(detail, 13f, Palette.faint), lp(top = 2))
+                    r.add(c, lp(0, -2, 1f))
+                    r.add(switch, lp(-2, -2, start = 12))
+                    options.add(r)
+                }
+                // "Talk right away" and "wait for the chime" contradict each other, so at most one is on.
+                val sounding = MicrophoneInputs.playsHeadsetSounds(this@MainActivity)
+                lateinit var sounds: Switch
+                val cover = toggle("Use phone mic while connecting", !sounding && MicrophoneInputs.coversConnectGap(this@MainActivity)) { on ->
+                    MicrophoneInputs.setCoversConnectGap(this@MainActivity, on); if (on) sounds.isChecked = false
+                }
+                sounds = toggle("Headset sounds", sounding) { on ->
+                    MicrophoneInputs.setPlaysHeadsetSounds(this@MainActivity, on); if (on) cover.isChecked = false
+                }
+                option("Use phone mic while connecting", "Talk right away. Catches your first words before Bluetooth is ready.", cover)
+                option("Headset sounds", "A soft tone while your headset connects, then a chime when you can talk.", sounds)
+                rows.add(options, lp(top = 12))
             }
 
             val addable = snapshot.choices.sortedByDescending { it.input.builtIn }.filter { c -> preferences.none { it.identity == c.identity } }

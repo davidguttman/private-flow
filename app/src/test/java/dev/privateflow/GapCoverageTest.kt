@@ -61,6 +61,42 @@ class GapCoverageTest {
         assertEquals(50, data.size); assertTrue(data.all { it == 7.toByte() })
     }
 
+    @Test fun readyWaitsForTheHeadsetAndDropsTheChime() {
+        var clock = 0L
+        var done = false
+        var opened = false
+        val ready = mutableListOf<Pair<InputPreference?, Boolean>>()
+        val headsetInput = Source(7, List(6) { 10 }) { clock += 100 }
+        val data = captureRanked(listOf(headset), { true }, open = { _, _ -> opened = true; headsetInput },
+            stopped = { done }, cancelled = { false }, onAudio = { _, _ -> if (clock >= 600) done = true }, now = { clock },
+            onReady = { p, first -> assertTrue("must not chime before the microphone is live", opened); ready.add(p to first); 350 })
+        assertEquals(listOf<Pair<InputPreference?, Boolean>>(headset to true), ready)
+        assertEquals("reads at 100, 200 and 300 ms are the chime", 30, data.size)
+    }
+
+    @Test fun readySkipsFailedMicrophonesAndMarksLaterSwitches() {
+        var done = false
+        val ready = mutableListOf<Pair<InputPreference?, Boolean>>()
+        captureRanked(listOf(headset, phone), { true },
+            open = { p, _ -> when (p) {
+                headset -> throw RouteFailure("Not ready")
+                phone -> { var reads = 0; Source(7, listOf(20)) { if (++reads > 1) throw RouteFailure("Lost") } }
+                else -> Source(5, listOf(20))
+            } },
+            stopped = { done }, cancelled = { false }, onAudio = { b, _ -> if (b[0] == 5.toByte()) done = true },
+            onReady = { p, first -> ready.add(p to first); 0 })
+        assertEquals(listOf(phone to true, null to false), ready)
+    }
+
+    @Test fun soundsAreUnclippedAndLoopWithoutClicks() {
+        for ((pcm, range) in listOf(HeadsetTones.connecting() to 2000..8000, HeadsetTones.ready() to 5000..20000)) {
+            val peak = pcm.maxOf { kotlin.math.abs(it.toInt()) }
+            assertTrue("peak $peak", peak in range)
+            assertEquals(0, pcm.first().toInt()); assertEquals(0, pcm.last().toInt())
+        }
+        assertTrue(HeadsetTones.QUIET_MS > HeadsetTones.CHIME_MS)
+    }
+
     @Test fun headsetFailureKeepsGapAudioAndFallsBack() {
         val gapRecorded = CountDownLatch(1)
         val bridge = Source(3, listOf(80))

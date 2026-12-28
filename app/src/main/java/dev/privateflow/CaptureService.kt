@@ -40,7 +40,11 @@ class CaptureService:Service() {
             val computer = Connections.read(getSharedPreferences("connection", MODE_PRIVATE)).active
                 ?: error("Pair your computer in Private Flow first")
             val preferences = MicrophoneInputs.configured(this) // Changes apply to the next dictation.
-            val coverGap = MicrophoneInputs.coversConnectGap(this)
+            val sounds = MicrophoneInputs.playsHeadsetSounds(this)
+            val coverGap = !sounds && MicrophoneInputs.coversConnectGap(this)
+            var recorded = false
+            fun headsetSounds(pref: InputPreference?) =
+                if (sounds && !recorded && pref != null && MicrophoneInputs.bluetooth(pref.identity.type)) HeadsetSounds(this, pref) else null
             var fallback = false
             var current: InputPreference? = null
             fun indicate(status: String) { FlowAccessibilityService.instance?.micIndicator = if (preferences.isEmpty()) "" else status }
@@ -51,14 +55,15 @@ class CaptureService:Service() {
                     true
                 },
                 open = { pref, stopped ->
-                    AndroidCaptureInput(this, pref, stopped) { actual ->
+                    val input = AndroidCaptureInput(this, pref, stopped) { actual ->
                         lastActual = actual
                         if (actual != null) indicate(if (!fallback && current != null) "preferred" else "fallback")
                         val detail = (if (fallback) "Fallback · " else "") +
                             (actual?.let { "Using: " + it.displayName() } ?: "Waiting for Android to report the microphone")
                         MicrophoneInputs.report(InputCaptureStatus(if (actual == null) "acquiring" else "recording", actual, detail = detail))
                         notifyStatus("Private Flow is listening", detail + ". Tap ✓ to finish or X to cancel.")
-                    }.open()
+                    }
+                    headsetSounds(pref)?.whileConnecting(stopped) { input.open() } ?: input.open()
                 }, stopped = { !recording }, cancelled = { cancelled },
                 onAttempt = { pref, isFallback ->
                     fallback = isFallback; current = pref
@@ -85,6 +90,12 @@ class CaptureService:Service() {
                         MicrophoneInputs.report(InputCaptureStatus("acquiring", detail = "Recording on the phone microphone while $name connects"))
                         notifyStatus("Private Flow is listening", "Recording on the phone microphone while $name connects. Your first words are kept.")
                     }
+                },
+                onReady = { pref, first ->
+                    recorded = !first
+                    val quiet = headsetSounds(pref)?.ready() ?: 0
+                    recorded = true // Switching microphones mid-dictation stays quiet.
+                    quiet
                 },
             )
             // All recorder/communication leases are closed before any network request.

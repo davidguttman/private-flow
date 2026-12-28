@@ -51,6 +51,10 @@ object MicrophoneInputs {
     /** Record on the phone microphone while a Bluetooth preference connects. Off: wait for it instead. */
     fun coversConnectGap(context: Context) = prefs(context).getBoolean(COVER_GAP, true)
     fun setCoversConnectGap(context: Context, on: Boolean) = prefs(context).edit().putBoolean(COVER_GAP, on).apply()
+    private const val HEADSET_SOUNDS = "headset_sounds"
+    /** A tone while a Bluetooth preference connects, then a chime. They mean "wait", so they replace gap coverage. */
+    fun playsHeadsetSounds(context: Context) = prefs(context).getBoolean(HEADSET_SOUNDS, false)
+    fun setPlaysHeadsetSounds(context: Context, on: Boolean) = prefs(context).edit().putBoolean(HEADSET_SOUNDS, on).apply()
     internal fun bluetooth(type: Int) = type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLE_HEADSET
     internal fun requireBluetoothIfNeeded(context: Context, type: Int) {
         if (bluetooth(type) && !hasBluetoothPermission(context)) throw RouteFailure("Nearby devices permission is required for the selected Bluetooth microphone. Open Private Flow to grant it.")
@@ -104,7 +108,7 @@ object MicrophoneInputs {
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = refresh()
         }
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key != COVER_GAP) refresh() // Its switch already shows the change; rebuilding would cut the animation.
+            if (key != COVER_GAP && key != HEADSET_SOUNDS) refresh() // The switch already shows the change; rebuilding would cut the animation.
         }
         manager.registerAudioDeviceCallback(callback, handler)
         prefs(app).registerOnSharedPreferenceChangeListener(listener)

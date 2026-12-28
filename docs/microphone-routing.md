@@ -21,11 +21,17 @@ A Bluetooth headset's microphone only works once Android has switched it into ca
 
 Now, while a Bluetooth preference is being acquired, a stand-in recorder (Android Automatic, which is the phone mic before the headset is in call mode) records the gap on a separate thread. When the headset is ready, the stand-in is stopped and released before the headset's first read, and its audio is placed ahead of the headset audio in the same dictation, so the two never overlap. If the headset fails, the gap audio is kept and the next preference is tried (with its own stand-in if it is also Bluetooth). Done while connecting keeps the gap audio, Cancel discards it, and a stand-in that can't open simply means the previous behavior. Phone/Automatic candidates never use a stand-in. The first second or so can sound different from the rest; Whisper handles that.
 
-**Use phone mic while connecting** in the microphone sheet turns this off (on by default; shown when the list has a Bluetooth microphone; stored as `cover_connect_gap`). When off, no stand-in is opened: nothing is recorded until the headset is ready, so wait for the green dot before speaking. The three-second acquisition deadline still applies, and a headset that fails still falls through to the next preference. Changes apply to the next dictation.
+**Use phone mic while connecting** in the microphone sheet turns this off (on by default; shown when the list has a Bluetooth microphone; stored as `cover_connect_gap`). When off, no stand-in is opened: nothing is recorded until the headset is ready, so wait for the green dot, or the chime with **Headset sounds** on, before speaking. The three-second acquisition deadline still applies, and a headset that fails still falls through to the next preference. Changes apply to the next dictation.
 
 The recording bubble shows a status dot when microphone preferences are set: pulsing amber while connecting (phone mic covering), green once the first-choice microphone is live, steady amber when recording on a fallback. No dot with Automatic only. The notification says "Recording on the phone microphone while <headset> connects".
 
 Verified on an Android 15 emulator with a build that made the phone-mic preference artificially slow (1.5 s): both recorders ran side by side, 1.49 s of stand-in audio plus 1.98 s of preferred audio arrived at the bridge byte-for-byte, and the dot went amber → green. Real Bluetooth headsets (and vendor behavior when the stand-in is running as call mode starts) still need hardware testing.
+
+## Headset sounds
+
+**Headset sounds** in the microphone sheet (off by default, stored as `headset_sounds`, shown when the list has a Bluetooth microphone) plays a soft repeating tone while a Bluetooth microphone connects, then a chime once it is live. The sounds mean "wait, then talk", so they replace **Use phone mic while connecting**: turning either switch on turns the other off, and no stand-in is recorded.
+
+The sounds play only in the headset. Bluetooth moves from its music route to its call route while connecting, so the tone is prepared on both and stays muted unless Android reports that track is routed to the headset. There can be a short gap at the switch. The chime uses call audio, and 350 ms of microphone audio is dropped from its start so it isn't transcribed. If the headset fails, the tone stops without a chime and the next microphone is used silently; the bubble shows the amber fallback dot. Phone, Automatic, and mid-dictation switches make no sound. If a sound can't play, dictation continues normally.
 
 ## Identity, eligibility, and public APIs
 

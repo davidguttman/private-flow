@@ -27,7 +27,9 @@ class CaptureService:Service() {
     }
     private fun notification(title: String, detail: String) = Notification.Builder(this,"dictation")
         .setContentTitle(title).setContentText(detail).setStyle(Notification.BigTextStyle().bigText(detail))
-        .setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
+        .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+        // Android otherwise holds this back for up to 10 s, longer than many dictations.
+        .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE).build()
     private fun notifyStatus(title: String, detail: String) {
         if(checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED)
             (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(1, notification(title, detail))

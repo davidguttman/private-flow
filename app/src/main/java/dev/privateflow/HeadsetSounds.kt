@@ -2,7 +2,6 @@ package dev.privateflow
 
 import android.content.Context
 import android.media.*
-import android.os.SystemClock
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.min
@@ -13,10 +12,6 @@ internal object HeadsetTones {
     const val RATE = 48000
     const val TONE_MS = 900
     const val CHIME_MS = 220
-    /** How long the tone plays before the headset leaves its music route: Bluetooth's start-up delay plus one note. */
-    const val LEAD_MS = 600L
-    /** Microphone audio to drop from the start of the chime: its length plus typical output delay. */
-    const val QUIET_MS = 350L
 
     private fun DoubleArray.note(hz: Double, startMs: Int, level: Double, attack: Double, decay: Double) {
         val start = RATE * startMs / 1000
@@ -72,14 +67,12 @@ internal class HeadsetSounds(context: Context, private val preference: InputPref
     }
 
     /** Pulses until [block] returns or throws, or the dictation is stopped.
-     * Asking for the call route silences the music route at once, and the call route carries nothing until it is
-     * up. So if the headset has a music route, let the tone be heard there before [block] starts the switch.
+     * [block] starts immediately: a sound never delays recording. The headset may be silent during the switch itself.
      * A connecting headset moves from its music route to its call route, and each only carries its own kind of
      * audio. Loop one track for each and unmute whichever is really in the headset; the phone speaker stays silent. */
     fun <T> whileConnecting(stopped: () -> Boolean, block: () -> T): T {
         val done = java.util.concurrent.CountDownLatch(1)
-        val led = java.util.concurrent.CountDownLatch(1)
-        val worker = Thread {
+        Thread {
             var music: AudioTrack? = null
             var call: AudioTrack? = null
             try {
@@ -88,44 +81,34 @@ internal class HeadsetSounds(context: Context, private val preference: InputPref
                 if (output != null) music = track(AudioAttributes.USAGE_MEDIA, pcm, output)
                 call = track(AudioAttributes.USAGE_VOICE_COMMUNICATION, pcm)
                 listOfNotNull(music, call).forEach { it.setLoopPoints(0, pcm.size, -1); it.play() }
-                if (music == null) led.countDown()
-                var heardAt = 0L
                 do {
                     val inCall = callRoute(call?.routedDevice)
                     call?.setVolume(if (inCall) 1f else 0f)
                     val inMusic = !inCall && music != null && music.routedDevice?.id == output?.id
                     music?.setVolume(if (inMusic) 1f else 0f)
-                    if (inMusic && heardAt == 0L) heardAt = SystemClock.elapsedRealtime()
-                    if (heardAt != 0L && SystemClock.elapsedRealtime() - heardAt >= HeadsetTones.LEAD_MS) led.countDown()
                 } while (!stopped() && !done.await(20, java.util.concurrent.TimeUnit.MILLISECONDS))
             } catch (e: Exception) {
                 // Silent connection; the bubble still shows progress.
             } finally {
-                led.countDown()
                 listOfNotNull(music, call).forEach { runCatching { it.setVolume(0f) }; runCatching { it.release() } }
             }
-        }.apply { name = "headset-tone"; isDaemon = true; start() }
-        try {
-            led.await(HeadsetTones.LEAD_MS + 300, java.util.concurrent.TimeUnit.MILLISECONDS) // Never hold up a dictation for a sound.
-            return block()
-        } finally {
-            done.countDown()
-            worker.join(200) // The tone ends before the chime starts.
-        }
+        }.apply { name = "headset-tone"; isDaemon = true }.start()
+        try { return block() } finally { done.countDown() } // Wakes the tone thread, which stops at once.
     }
 
-    /** Call once the headset microphone is live. Returns how many ms of microphone audio to drop. */
-    fun ready(): Long {
-        val chime = track(AudioAttributes.USAGE_VOICE_COMMUNICATION, HeadsetTones.ready()) ?: return 0
-        return try {
-            check(callRoute(manager.communicationDevice))
-            chime.setPreferredDevice(manager.communicationDevice)
-            chime.setVolume(1f); chime.play()
-            Thread {
+    /** Chimes in the background once the headset microphone is live; recording has already started. */
+    fun ready() {
+        Thread {
+            val chime = track(AudioAttributes.USAGE_VOICE_COMMUNICATION, HeadsetTones.ready()) ?: return@Thread
+            try {
+                val headset = manager.communicationDevice
+                check(callRoute(headset))
+                chime.setPreferredDevice(headset)
+                chime.setVolume(1f); chime.play()
                 Thread.sleep(HeadsetTones.CHIME_MS + 500L) // Let a slow headset finish before releasing.
-                runCatching { chime.release() }
-            }.apply { name = "headset-chime"; isDaemon = true }.start()
-            HeadsetTones.QUIET_MS
-        } catch (e: Exception) { runCatching { chime.release() }; 0 }
+            } catch (e: Exception) {
+                // No chime; the bubble still turns green.
+            } finally { runCatching { chime.release() } }
+        }.apply { name = "headset-chime"; isDaemon = true }.start()
     }
 }

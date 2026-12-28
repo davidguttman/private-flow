@@ -95,9 +95,8 @@ class CaptureService:Service() {
                 },
                 onReady = { pref, first ->
                     recorded = !first
-                    val quiet = headsetSounds(pref)?.ready() ?: 0
+                    headsetSounds(pref)?.ready()
                     recorded = true // Switching microphones mid-dictation stays quiet.
-                    quiet
                 },
             )
             // All recorder/communication leases are closed before any network request.

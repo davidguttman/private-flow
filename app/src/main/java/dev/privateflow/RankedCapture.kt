@@ -56,9 +56,8 @@ fun captureRanked(
     openBridge: ((stopped: () -> Boolean) -> CaptureInput)? = null,
     /** true when gap coverage starts, false when it ends (candidate ready, failed, or dictation stopped). */
     onBridge: (Boolean) -> Unit = {},
-    /** Called each time a recorder is live, before its audio is kept; [first] if nothing was recorded yet.
-     * Returns how many ms of audio to drop, so a chime isn't recorded. */
-    onReady: (InputPreference?, first: Boolean) -> Long = { _, _ -> 0 },
+    /** Called each time a recorder is live; [first] if nothing was recorded yet. Must not block. */
+    onReady: (InputPreference?, first: Boolean) -> Unit = { _, _ -> },
 ): ByteArray {
     val pcm = ByteArrayOutputStream()
     val buffer = ByteArray(4096)
@@ -76,15 +75,13 @@ fun captureRanked(
                 openCoveringGap(candidate, open, openBridge, stop, cancelled, pcm, limit, onAudio, onBridge)
             else open(candidate, stop)
             input.use { input ->
-                val quiet = if (stop()) 0 else onReady(candidate, pcm.size() == 0)
+                if (!stop()) onReady(candidate, pcm.size() == 0)
                 var lastRead = now()
-                val keepFrom = lastRead + quiet
                 while (!stop() && pcm.size() < limit) {
                     val n = input.read(buffer)
                     if (n < 0) throw RouteFailure("Microphone stopped providing audio")
                     if (cancelled()) break
-                    if (n > 0 && now() < keepFrom) lastRead = now()
-                    else if (n > 0) {
+                    if (n > 0) {
                         val count = minOf(n, limit - pcm.size()) and -2
                         pcm.write(buffer, 0, count)
                         lastRead = now()

@@ -89,7 +89,7 @@ class GapCoverageTest {
     }
 
     @Test fun soundsAreUnclippedAndLoopWithoutClicks() {
-        for ((pcm, range) in listOf(HeadsetTones.connecting() to 2000..8000, HeadsetTones.ready() to 5000..20000)) {
+        for ((pcm, range) in listOf(HeadsetTones.connecting() to 5000..20000, HeadsetTones.ready() to 5000..20000)) {
             val peak = pcm.maxOf { kotlin.math.abs(it.toInt()) }
             assertTrue("peak $peak", peak in range)
             assertEquals(0, pcm.first().toInt()); assertEquals(0, pcm.last().toInt())

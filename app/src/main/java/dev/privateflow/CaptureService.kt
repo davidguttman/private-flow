@@ -40,6 +40,7 @@ class CaptureService:Service() {
             val computer = Connections.read(getSharedPreferences("connection", MODE_PRIVATE)).active
                 ?: error("Pair your computer in Private Flow first")
             val preferences = MicrophoneInputs.configured(this) // Changes apply to the next dictation.
+            val coverGap = MicrophoneInputs.coversConnectGap(this)
             var fallback = false
             var current: InputPreference? = null
             fun indicate(status: String) { FlowAccessibilityService.instance?.micIndicator = if (preferences.isEmpty()) "" else status }
@@ -74,8 +75,8 @@ class CaptureService:Service() {
                     if (n > 0) FlowAccessibilityService.instance?.amplitude=(sqrt(energy/(n/2))/5000).toFloat()
                 }, now = SystemClock::elapsedRealtime,
                 // Bluetooth headsets take ~0.5–3 s to switch into call mode before their mic delivers audio.
-                // Record from the phone mic meanwhile so the first words aren't lost.
-                needsBridge = { pref -> MicrophoneInputs.bluetooth(pref.identity.type) },
+                // Unless turned off, record from the phone mic meanwhile so the first words aren't lost.
+                needsBridge = { pref -> coverGap && MicrophoneInputs.bluetooth(pref.identity.type) },
                 openBridge = { stopped -> AndroidCaptureInput(this, null, stopped) { }.open() },
                 onBridge = { covering ->
                     if (covering) {

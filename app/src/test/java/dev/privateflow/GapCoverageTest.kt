@@ -49,6 +49,18 @@ class GapCoverageTest {
         assertTrue(bridge.closed.get() && headsetInput.closed.get())
     }
 
+    @Test fun coverageOffWaitsAndRecordsOnlyTheHeadset() {
+        val headsetInput = Source(7, listOf(50))
+        var done = false
+        var bridgeOpened = false
+        val data = captureRanked(listOf(headset, phone), { true },
+            open = { p, _ -> assertEquals(headset, p); Thread.sleep(100); headsetInput },
+            stopped = { done }, cancelled = { false }, onAudio = { _, n -> if (n > 0) done = true },
+            needsBridge = { false }, openBridge = { bridgeOpened = true; Source(3, listOf(10)) })
+        assertFalse(bridgeOpened)
+        assertEquals(50, data.size); assertTrue(data.all { it == 7.toByte() })
+    }
+
     @Test fun headsetFailureKeepsGapAudioAndFallsBack() {
         val gapRecorded = CountDownLatch(1)
         val bridge = Source(3, listOf(80))

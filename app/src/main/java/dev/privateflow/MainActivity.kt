@@ -283,6 +283,20 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    // Dogear-style toggle: 50x30 pill, 24dp knob; accent track + dark knob when on.
+    private fun toggle(desc: String, on: Boolean, changed: (Boolean) -> Unit) = with(ui) {
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        Switch(this@MainActivity).apply {
+            contentDescription = desc; isChecked = on
+            trackDrawable = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(15).toFloat(); setSize(dp(50), dp(30)); setColor(Color.WHITE) }
+            thumbDrawable = android.graphics.drawable.InsetDrawable(android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setSize(dp(24), dp(24)); setColor(Color.WHITE) }, dp(3))
+            trackTintList = ColorStateList(states, intArrayOf(Palette.lavender, Palette.well))
+            thumbTintList = ColorStateList(states, intArrayOf(Palette.onLavender, Palette.muted))
+            showText = false; switchMinWidth = dp(50)
+            setOnCheckedChangeListener { _, value -> changed(value) }
+        }
+    }
+
     // ---------- Text ----------
     private fun textCard(): View = with(ui) {
         val prefs = getSharedPreferences("transcript", MODE_PRIVATE)
@@ -292,16 +306,7 @@ class MainActivity : Activity() {
         c.add(text("Remove filler words", 15f, Palette.ink, 600))
         c.add(text("Drops um, uh, hmm, and asides like “you know,” “I mean,” “like”", 13f, Palette.faint), lp(top = 2))
         r.add(c, lp(0, -2, 1f))
-        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-        r.add(Switch(this@MainActivity).apply {
-            contentDescription = "Remove filler words"; isChecked = prefs.getBoolean("remove_fillers", true)
-            trackDrawable = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(15).toFloat(); setSize(dp(50), dp(30)); setColor(Color.WHITE) }
-            thumbDrawable = android.graphics.drawable.InsetDrawable(android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setSize(dp(24), dp(24)); setColor(Color.WHITE) }, dp(3))
-            trackTintList = ColorStateList(states, intArrayOf(Palette.lavender, Palette.well))
-            thumbTintList = ColorStateList(states, intArrayOf(Palette.onLavender, Palette.muted))
-            showText = false; switchMinWidth = dp(50)
-            setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("remove_fillers", on).apply() }
-        }, lp(-2, -2, start = 12))
+        r.add(toggle("Remove filler words", prefs.getBoolean("remove_fillers", true)) { on -> prefs.edit().putBoolean("remove_fillers", on).apply() }, lp(-2, -2, start = 12))
         card.add(r)
         card
     }
@@ -371,17 +376,7 @@ class MainActivity : Activity() {
         shrinkText.add(text("Shrink when idle", 15f, Palette.ink, 600))
         shrinkText.add(text("Becomes a small dot after 5 seconds", 13f, Palette.faint), lp(top = 2))
         shrinkRow.add(shrinkText, lp(0, -2, 1f))
-        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-        shrinkRow.add(Switch(this@MainActivity).apply {
-            contentDescription = "Shrink to a dot after 5 seconds"; isChecked = appearance.getBoolean("shrink", true)
-            // Dogear-style toggle: 50x30 pill, 24dp knob; accent track + dark knob when on.
-            trackDrawable = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(15).toFloat(); setSize(dp(50), dp(30)); setColor(Color.WHITE) }
-            thumbDrawable = android.graphics.drawable.InsetDrawable(android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setSize(dp(24), dp(24)); setColor(Color.WHITE) }, dp(3))
-            trackTintList = ColorStateList(states, intArrayOf(Palette.lavender, Palette.well))
-            thumbTintList = ColorStateList(states, intArrayOf(Palette.onLavender, Palette.muted))
-            showText = false; switchMinWidth = dp(50)
-            setOnCheckedChangeListener { _, on -> appearance.edit().putBoolean("shrink", on).apply(); changed() }
-        }, lp(-2, -2, start = 12))
+        shrinkRow.add(toggle("Shrink to a dot after 5 seconds", appearance.getBoolean("shrink", true)) { on -> appearance.edit().putBoolean("shrink", on).apply(); changed() }, lp(-2, -2, start = 12))
         card.add(shrinkRow)
         card
     }
@@ -443,6 +438,19 @@ class MainActivity : Activity() {
             order.add(auto)
             rows.add(order)
             if (preferences.isNotEmpty()) rows.add(pill("Use only Automatic", "quiet") { save(emptyList()) }, lp(-2, -2, top = 4))
+
+            // Only Bluetooth microphones have a connection wait to cover.
+            if (preferences.any { MicrophoneInputs.bluetooth(it.identity.type) }) {
+                val r = row().apply { background = shape(Palette.card, 14); setPadding(dp(16), dp(12), dp(16), dp(12)) }
+                val c = column()
+                c.add(text("Use phone mic while connecting", 15f, Palette.ink, 600))
+                c.add(text("Catches your first words before Bluetooth is ready. When off, wait for the green dot to speak.", 13f, Palette.faint), lp(top = 2))
+                r.add(c, lp(0, -2, 1f))
+                r.add(toggle("Use phone mic while connecting", MicrophoneInputs.coversConnectGap(this@MainActivity)) { on ->
+                    MicrophoneInputs.setCoversConnectGap(this@MainActivity, on)
+                }, lp(-2, -2, start = 12))
+                rows.add(r, lp(top = 12))
+            }
 
             val addable = snapshot.choices.sortedByDescending { it.input.builtIn }.filter { c -> preferences.none { it.identity == c.identity } }
             if (addable.isNotEmpty()) {

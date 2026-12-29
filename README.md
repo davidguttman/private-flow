@@ -86,7 +86,7 @@ Direct includes [third-party notices](third_party/direct/NOTICE.txt).
 - Tap to record, then ✓ to finish; hold to record and release to finish; X cancels.
 - Shows a live microphone waveform and an Android recording notification.
 - Replaces Done with a spinner and “Transcribing” immediately after submission; only Cancel remains active until the result arrives.
-- Sends 16-kHz mono PCM WAV over an encrypted Direct or Tailscale connection.
+- Sends 16-kHz mono PCM over an encrypted Direct or Tailscale connection while you speak, so little is left to upload when you tap Done. If the live connection fails, or the bridge is older than 0.12, it sends the whole recording after Done instead. Update both the app and the bridge, then restart the bridge, to get the faster path.
 - Transcribes with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a Whisper model on your computer. If the computer already uses Voxtype for desktop dictation, the bridge can use that instead, with the host’s existing Voxtype configuration: model, language, local engine, spoken punctuation, word replacements, and configured post-processing command. No separate phone profile is created.
 - Removes pause ellipses (`...` / `…`) locally after transcription, without rewriting words or changing ordinary sentence punctuation and paragraph breaks.
 - Inserts through Android’s accessibility editing connection at the original selection, preserving actual surrounding text. Placeholder strings exposed as accessibility text are never copied into the editor. Your existing keyboard remains selected; native paste is the fallback when an editing connection is unavailable.
@@ -194,7 +194,7 @@ Pairing state lives in `~/.local/share/private-flow/` (mode 0700): `pairing.json
 
 ## Privacy boundary
 
-Only captured audio goes to the bridge; existing editor text stays on Android. The bridge processes audio in a private temporary directory (RAM-backed `/dev/shm` on Linux; the per-user temporary folder on macOS) and removes it after completion, timeout, or failure. Cancellation prevents insertion but an already-uploaded request may finish on the computer before its temporary files are removed. The receiving app controls text after insertion; native paste / clipboard fallback follows Android clipboard handling. Tailscale may relay encrypted packets; no external service receives plaintext audio through this implementation.
+Only captured audio goes to the bridge; existing editor text stays on Android. Audio is sent while you speak. If you cancel, the bridge has already received part of the recording; it keeps that only in memory, never transcribes it, and discards it. The bridge logs durations (audio length, upload and transcription time), never audio, text, addresses or device identity. The bridge processes audio in a private temporary directory (RAM-backed `/dev/shm` on Linux; the per-user temporary folder on macOS) and removes it after completion, timeout, or failure. Cancellation prevents insertion but an already-uploaded request may finish on the computer before its temporary files are removed. The receiving app controls text after insertion; native paste / clipboard fallback follows Android clipboard handling. Tailscale may relay encrypted packets; no external service receives plaintext audio through this implementation.
 
 ## Verification
 

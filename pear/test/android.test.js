@@ -45,3 +45,36 @@ test('worklet emits no exception text or oversized response', async () => {
     assert.deepEqual(await exchange(chunks, client), Buffer.alloc(4))
   }
 })
+
+test('stream header forwards audio frames as they arrive, before IPC ends', async () => {
+  const Bare = new EventEmitter()
+  const ipc = Bare.IPC = new EventEmitter()
+  const replies = []
+  ipc.write = part => replies.push(part)
+  ipc.end = part => replies.push(part)
+  const header = Buffer.concat([Buffer.alloc(32, 7), Buffer.from([4]), Buffer.from('T'.repeat(43))])
+  const early = Buffer.from([0, 0, 0, 2, 1, 2])
+  const late = Buffer.from([0, 0, 0, 1, 3, 0, 0, 0, 0])
+  const sent = []
+  let connect, answer
+  const client = (request, source) => {
+    assert.deepEqual(request, header)
+    connect = () => source(chunk => sent.push(chunk))
+    return new Promise(resolve => { answer = resolve })
+  }
+  runInNewContext(android, { Bare, Buffer, require: () => client })
+  const length = Buffer.from([0, 0, 0, 76])
+  ipc.emit('data', length)
+  ipc.emit('data', header.subarray(0, 50))
+  ipc.emit('data', Buffer.concat([header.subarray(50), early.subarray(0, 3)]))
+  ipc.emit('data', early.subarray(3)) // still connecting
+  connect()
+  assert.deepEqual(Buffer.concat(sent), early)
+  ipc.emit('data', late)
+  assert.deepEqual(Buffer.concat(sent), Buffer.concat([early, late]))
+  await ipc.listeners('end')[0]()
+  assert.equal(replies.length, 0)
+  answer(Buffer.from('200{}'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(Buffer.concat(replies), Buffer.concat([Buffer.from([0, 0, 0, 5]), Buffer.from('200{}')]))
+})

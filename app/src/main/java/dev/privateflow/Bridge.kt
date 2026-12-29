@@ -6,6 +6,9 @@ import java.net.URI
 import java.net.URL
 import org.json.JSONObject
 
+/** The computer answered, but not with a result. */
+class BridgeError(val status: Int, message: String) : IllegalStateException(message)
+
 object Bridge {
     private val directEndpoint = Regex("pear://[0-9a-f]{64}")
 
@@ -43,14 +46,16 @@ object Bridge {
             c.connectTimeout=10000; c.readTimeout=120000; c.instanceFollowRedirects=false
             if(token!=null)c.setRequestProperty("Authorization","Bearer $token")
             if(body!=null) { c.requestMethod="POST"; c.doOutput=true; c.setRequestProperty("Content-Type",contentType); c.setFixedLengthStreamingMode(body.size); c.outputStream.use { it.write(body) } }
-            val code=c.responseCode
-            if(code !in 200..299) {
-                val raw=c.errorStream?.bufferedReader()?.use { it.readText() } ?: "Connection failed ($code)"
-                val message=runCatching { JSONObject(raw).getString("error") }.getOrDefault("Connection failed ($code)")
-                error(message)
-            }
-            return c.inputStream.bufferedReader().use { it.readText() }
+            return response(c)
         } finally { c.disconnect() }
+    }
+    private fun response(c: HttpURLConnection): String {
+        val code=c.responseCode
+        if(code !in 200..299) {
+            val raw=c.errorStream?.bufferedReader()?.use { it.readText() } ?: "Connection failed ($code)"
+            throw BridgeError(code, runCatching { JSONObject(raw).getString("error") }.getOrDefault("Connection failed ($code)"))
+        }
+        return c.inputStream.bufferedReader().use { it.readText() }
     }
     internal fun health(context: Context, computer: Connection) {
         request(context, computer.endpoint, "/health", null, computer.token)
@@ -58,4 +63,29 @@ object Bridge {
 
     internal fun transcribe(context: Context, computer: Connection, wav: ByteArray): String =
         JSONObject(request(context, computer.endpoint, "/transcribe", wav, computer.token)).getString("text")
+
+    /** Connects now and sends the recording as it is made. */
+    internal fun stream(context: Context, computer: Connection): StreamingUpload {
+        validateEndpoint(computer.endpoint)
+        return StreamingUpload(if (computer.direct) PearTransport.Stream(context, computer) else HttpStream(computer))
+    }
+
+    private class HttpStream(private val computer: Connection) : AudioStream {
+        @Volatile private var connection: HttpURLConnection? = null
+        override fun send(next: () -> ByteArray?): String {
+            val c = URL(computer.endpoint + "/transcribe-stream").openConnection() as HttpURLConnection
+            connection = c
+            try {
+                c.connectTimeout = 10000; c.readTimeout = 120000; c.instanceFollowRedirects = false
+                c.requestMethod = "POST"; c.doOutput = true; c.setChunkedStreamingMode(4096)
+                c.setRequestProperty("Authorization", "Bearer ${computer.token}")
+                c.setRequestProperty("Content-Type", "application/octet-stream")
+                val out = c.outputStream
+                while (true) { out.write(next() ?: break); out.flush() }
+                out.close() // Marks the recording complete. Never reached (so never sent) when cancelled.
+                return JSONObject(response(c)).getString("text")
+            } finally { c.disconnect() }
+        }
+        override fun cancel() { connection?.disconnect() }
+    }
 }

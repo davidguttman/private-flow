@@ -10,9 +10,6 @@ object PearTransport {
 
 
     fun request(context: Context, endpoint: String, path: String, body: ByteArray?, token: String?): String {
-        val key = endpoint.removePrefix("pear://")
-        require(endpoint.startsWith("pear://") && key.matches(Regex("[a-f0-9]{64}")))
-        val publicKey = ByteArray(32) { key.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
         val op: Byte = when (path) {
             "/pair" -> 1
             "/health" -> 2
@@ -25,15 +22,35 @@ object PearTransport {
         } else {
             requireNotNull(token).also { require(deviceToken.matches(it)) }
         }
-        val prefix = publicKey + op + credential.encodeToByteArray()
+        val prefix = key(endpoint) + op + credential.encodeToByteArray()
         val message = if (path == "/transcribe") prefix + requireNotNull(body) else prefix
-        val reply = PearWorker.exchange(context, message).decodeToString()
+        return response(PearWorker.exchange(context, message))
+    }
+
+    private fun key(endpoint: String): ByteArray {
+        val key = endpoint.removePrefix("pear://")
+        require(endpoint.startsWith("pear://") && key.matches(Regex("[a-f0-9]{64}")))
+        return ByteArray(32) { key.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+    }
+
+    private fun response(bytes: ByteArray): String {
+        val reply = bytes.decodeToString()
         val status = reply.take(3).toIntOrNull() ?: throw IOException("Invalid Direct response")
         val json = reply.drop(3)
         if (status !in 200..299) {
-            throw IllegalStateException(runCatching { JSONObject(json).getString("error") }
+            throw BridgeError(status, runCatching { JSONObject(json).getString("error") }
                 .getOrDefault("Direct request failed ($status)"))
         }
         return json
+    }
+
+    internal class Stream(private val context: Context, private val computer: Connection) : AudioStream {
+        private val job = kotlinx.coroutines.Job()
+        override fun send(next: () -> ByteArray?): String {
+            require(deviceToken.matches(computer.token))
+            val header = key(computer.endpoint) + 4 + computer.token.encodeToByteArray()
+            return JSONObject(response(PearWorker.exchange(context, header, next, job))).getString("text")
+        }
+        override fun cancel() = job.cancel()
     }
 }

@@ -4,8 +4,12 @@ import android.content.Context
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeout
 import to.holepunch.bare.kit.BareKitException
 import to.holepunch.bare.kit.Ipc
@@ -35,11 +39,13 @@ internal class PearFrame {
 
 /** Blocking; call on the same background thread as the HTTPS bridge, never on the UI thread. */
 internal object PearWorker {
-    fun exchange(context: Context, request: ByteArray): ByteArray {
+    /** With [next], [request] is a stream header and audio frames follow until it returns null. */
+    fun exchange(context: Context, request: ByteArray, next: (() -> ByteArray?)? = null, job: Job = Job()): ByteArray {
         require(request.size in 1..MAX_REQUEST) { "Invalid Direct request size" }
         try {
-            return runBlocking {
-                withTimeout(140_000L) {
+            return runBlocking(job) {
+                // A stream also covers the recording itself: five minutes, plus switching microphones.
+                withTimeout(if (next == null) 140_000L else 480_000L) {
                     // One worker per exchange: no shared sessions, background listeners or idle
                     // connections. Closing the worklet also terminates it on cancellation/timeout.
                     Worklet(context).use { worker ->
@@ -47,9 +53,19 @@ internal object PearWorker {
                             worker.start("private-flow.bundle")
                             ipc.write(ByteBuffer.allocate(4).putInt(request.size).array())
                             ipc.write(request)
-                            ipc.end()
+                            val audio = next?.let {
+                                launch(Dispatchers.IO) {
+                                    do {
+                                        val chunk = runInterruptible { next() }
+                                        ipc.write(ByteBuffer.allocate(4 + (chunk?.size ?: 0)).putInt(chunk?.size ?: 0).put(chunk ?: ByteArray(0)).array())
+                                    } while (chunk != null)
+                                    ipc.end()
+                                }
+                            }
+                            if (audio == null) ipc.end()
                             val reply = PearFrame()
                             ipc.data.collect { reply.append(it) }
+                            audio?.cancel() // The computer can answer (with an error) before the recording ends.
                             reply.finish()
                         }
                     }

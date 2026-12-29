@@ -58,6 +58,8 @@ fun captureRanked(
     onBridge: (Boolean) -> Unit = {},
     /** Called each time a recorder is live; [first] if nothing was recorded yet. Must not block. */
     onReady: (InputPreference?, first: Boolean) -> Unit = { _, _ -> },
+    /** Exactly the bytes of the returned recording, in order, as they are accepted. Must not block. */
+    onPcm: (ByteArray, Int) -> Unit = { _, _ -> },
 ): ByteArray {
     val pcm = ByteArrayOutputStream()
     val buffer = ByteArray(4096)
@@ -72,7 +74,7 @@ fun captureRanked(
             onAttempt(candidate, index > 0)
             if (stop()) break
             val input = if (candidate != null && openBridge != null && runCatching { needsBridge(candidate) }.getOrDefault(false))
-                openCoveringGap(candidate, open, openBridge, stop, cancelled, pcm, limit, onAudio, onBridge)
+                openCoveringGap(candidate, open, openBridge, stop, cancelled, pcm, limit, onAudio, onBridge, onPcm)
             else open(candidate, stop)
             input.use { input ->
                 if (!stop()) onReady(candidate, pcm.size() == 0)
@@ -84,6 +86,7 @@ fun captureRanked(
                     if (n > 0) {
                         val count = minOf(n, limit - pcm.size()) and -2
                         pcm.write(buffer, 0, count)
+                        onPcm(buffer, count)
                         lastRead = now()
                         onAudio(buffer, count)
                     } else {
@@ -116,6 +119,7 @@ private fun openCoveringGap(
     limit: Int,
     onAudio: (ByteArray, Int) -> Unit,
     onBridge: (Boolean) -> Unit,
+    onPcm: (ByteArray, Int) -> Unit,
 ): CaptureInput {
     val handedOver = java.util.concurrent.atomic.AtomicBoolean(false)
     val gap = java.io.ByteArrayOutputStream()
@@ -141,7 +145,7 @@ private fun openCoveringGap(
         handedOver.set(true)
         worker.join(2000) // the stand-in is closed (use{}) when the worker exits
         onBridge(false)
-        if (!cancelled()) synchronized(gap) { pcm.write(gap.toByteArray()) }
+        if (!cancelled()) synchronized(gap) { gap.toByteArray().let { pcm.write(it); onPcm(it, it.size) } }
     }
     val input = try { open(candidate, stop) } catch (e: Exception) { handOver(); throw e }
     handOver()

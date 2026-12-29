@@ -7,7 +7,7 @@ const os = require('bare-os')
 const enableLan = require('./lan-connect')
 const lanTarget = require('./lan-target')
 const path = require('bare-path')
-const { parse, identity, peerAllowed, frame, readFrame, MAX_REQUEST, MAX_RESPONSE } = require('./protocol')
+const { parse, identity, peerAllowed, frame, frames, MAX_REQUEST, MAX_RESPONSE } = require('./protocol')
 const [state, port] = Bare.argv.slice(2)
 
 // Opt in/out without restarting. Never log addresses, keys, content or raw errors.
@@ -47,12 +47,16 @@ function allowed (key) {
   }
 }
 
-async function forward ({ path, secret, body }) {
+// `pump(write)` sends a recording that is still being made. If it fails, the bridge sees an
+// unterminated upload and discards it.
+async function forward ({ path, secret, body }, pump) {
   const socket = net.createConnection(Number(port), '127.0.0.1')
-  const deadline = setTimeout(() => socket.destroy(), 118000)
+  let deadline
+  const limit = () => { deadline = setTimeout(() => socket.destroy(), 118000) }
+  if (!pump) limit()
   try {
     const headers = [
-      (body ? 'POST' : 'GET') + ' ' + path + ' HTTP/1.0',
+      (body || pump ? 'POST' : 'GET') + ' ' + path + (pump ? ' HTTP/1.1' : ' HTTP/1.0'),
       'Host: 127.0.0.1',
       'Connection: close'
     ]
@@ -61,8 +65,17 @@ async function forward ({ path, secret, body }) {
       headers.push('Content-Type: ' + (path === '/pair' ? 'application/json' : 'audio/wav'))
       headers.push('Content-Length: ' + body.length)
     }
+    if (pump) headers.push('Transfer-Encoding: chunked')
     socket.write(Buffer.from(headers.join('\r\n') + '\r\n\r\n'))
     if (body) socket.write(body)
+    if (pump) {
+      pump(chunk => {
+        socket.write(Buffer.concat([Buffer.from(chunk.length.toString(16) + '\r\n'), chunk, Buffer.from('\r\n')]))
+      }).then(() => {
+        socket.write(Buffer.from('0\r\n\r\n'))
+        limit()
+      }).catch(() => socket.destroy())
+    }
     // The bridge always closes after one length-delimited JSON response.
     const chunks = []
     let bytes = 0
@@ -96,15 +109,32 @@ async function serve (socket) {
   try {
     if (active > 4) return socket.destroy()
     trace(() => 'stream open route=' + network(socket.rawStream?.remoteHost))
-    const request = parse(await readFrame(socket, MAX_REQUEST))
+    const next = frames(socket)
+    const request = parse(await next(MAX_REQUEST) || Buffer.alloc(0))
     clearTimeout(deadline)
     if (!identity(request.secret).publicKey.equals(socket.remotePublicKey) ||
         !allowed(socket.remotePublicKey)) return socket.destroy()
     trace(() => 'request validated')
-    deadline = setTimeout(() => socket.destroy(), 120000)
-    const response = await forward(request)
+    const extend = ms => {
+      clearTimeout(deadline)
+      deadline = setTimeout(() => socket.destroy(), ms)
+    }
+    extend(120000)
+    const response = await forward(request, request.stream && (async write => {
+      let bytes = 0
+      for (;;) {
+        extend(30000) // a live recording sends audio constantly
+        const chunk = await next(65536)
+        if (!chunk) break
+        bytes += chunk.length
+        if (bytes > MAX_REQUEST) throw new Error('Recording too long')
+        write(chunk)
+      }
+      extend(120000)
+    }))
     if (socket.destroyed) return
     clearTimeout(deadline)
+    socket.resume() // notice the phone closing its side
     deadline = setTimeout(() => socket.destroy(), 10000)
     socket.end(frame(response))
     trace(() => 'response queued')

@@ -33,6 +33,8 @@ function parse (data) {
   const token = data.subarray(1, 44).toString()
   if (/^[a-zA-Z0-9_-]{43}$/.test(token)) {
     if (data[0] === 2 && data.length === 44) return { path: '/health', secret: token }
+    // Audio follows in further frames while the user talks; an empty frame completes the recording.
+    if (data[0] === 4 && data.length === 44) return { path: '/transcribe-stream', secret: token, stream: true }
     if (data[0] === 3 && data.length > 44 && data.length <= MAX_REQUEST) {
       return { path: '/transcribe', secret: token, body: data.subarray(44) }
     }
@@ -88,4 +90,28 @@ function readFrame (stream, max) {
   })
 }
 
-module.exports = { MAX_REQUEST, MAX_RESPONSE, identity, peerAllowed, parse, frame, readFrame }
+// Reads consecutive frames. Resolves to null for an empty frame; rejects if the peer leaves.
+function frames (stream) {
+  const iterator = stream[Symbol.asyncIterator]()
+  let chunks = []
+  let size = 0
+  async function take (length) {
+    while (size < length) {
+      const { done, value } = await iterator.next()
+      if (done) throw new Error('Incomplete Direct frame')
+      chunks.push(value)
+      size += value.length
+    }
+    const all = Buffer.concat(chunks)
+    chunks = [all.subarray(length)]
+    size -= length
+    return all.subarray(0, length)
+  }
+  return async max => {
+    const length = (await take(4)).readUInt32BE(0)
+    if (length > max) throw new Error('Invalid Direct frame')
+    return length ? take(length) : null
+  }
+}
+
+module.exports = { MAX_REQUEST, MAX_RESPONSE, frames, identity, peerAllowed, parse, frame, readFrame }

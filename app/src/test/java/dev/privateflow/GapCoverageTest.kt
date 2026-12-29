@@ -30,6 +30,7 @@ class GapCoverageTest {
         lateinit var headsetInput: Source
         headsetInput = Source(7, listOf(50)) { assertTrue("stand-in must be released before the headset's first read", bridge.closed.get()) }
         var done = false
+        val streamed = java.io.ByteArrayOutputStream()
         val events = mutableListOf<Boolean>()
         val data = captureRanked(listOf(headset), { true },
             open = { p, _ ->
@@ -39,7 +40,9 @@ class GapCoverageTest {
             },
             stopped = { done }, cancelled = { false },
             onAudio = { b, n -> if (n > 0 && b[0] == 3.toByte()) gapRecorded.countDown(); if (n > 0 && b[0] == 7.toByte()) done = true },
-            needsBridge = { it == headset }, openBridge = { bridge }, onBridge = { synchronized(events) { events.add(it) } })
+            needsBridge = { it == headset }, openBridge = { bridge }, onBridge = { synchronized(events) { events.add(it) } },
+            onPcm = { b, n -> streamed.write(b, 0, n) })
+        assertArrayEquals("the streamed copy must equal the recording", data, streamed.toByteArray())
         val firstHeadset = data.indexOfFirst { it == 7.toByte() }
         assertTrue(firstHeadset > 0)
         assertTrue("all stand-in audio precedes headset audio", data.take(firstHeadset).all { it == 3.toByte() })

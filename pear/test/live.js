@@ -19,6 +19,16 @@ async function main () {
   if (result.processing !== 'local') throw new Error('Unexpected engine')
   const speech = await call(3, token, fs.readFileSync(wav))
   if (!speech.text.trim()) throw new Error('No transcript')
+  // The same recording, sent in pieces as if it were still being spoken.
+  const pcm = fs.readFileSync(wav).subarray(44)
+  const head = Buffer.concat([key, Buffer.from([4]), Buffer.from(token)])
+  const frame = data => { const h = Buffer.alloc(4); h.writeUInt32BE(data.length); return Buffer.concat([h, data]) }
+  const streamed = await exchange(head, write => {
+    for (let i = 0; i < pcm.length; i += 4096) write(frame(pcm.subarray(i, i + 4096)))
+    write(Buffer.alloc(4))
+  })
+  if (JSON.parse(streamed.subarray(3).toString()).text !== speech.text) throw new Error('Streamed transcript differs')
+  console.log('Streamed recording returned the same transcript')
   console.log('Paired, local ' + result.engine + ' transcription returned ' + speech.text.length + ' characters')
   let blocked = false
   try { await call(1, code) } catch { blocked = true }

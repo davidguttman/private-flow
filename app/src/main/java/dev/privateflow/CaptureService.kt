@@ -37,11 +37,14 @@ class CaptureService:Service() {
     fun finish(cancel:Boolean) { if(cancel)cancelled=true;recording=false }
     private fun capture() {
         var lastActual: RecordingInput? = null
+        var upload: StreamingUpload? = null
         try {
             if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED)error("Microphone permission is required")
             val computer = Connections.read(getSharedPreferences("connection", MODE_PRIVATE)).active
                 ?: error("Pair your computer in Private Flow first")
             val preferences = MicrophoneInputs.configured(this) // Changes apply to the next dictation.
+            // Connect while the microphone starts. Falls back to one upload after Done.
+            val live = Bridge.stream(this, computer); upload = live
             val sounds = MicrophoneInputs.playsHeadsetSounds(this)
             val coverGap = !sounds && MicrophoneInputs.coversConnectGap(this)
             var recorded = false
@@ -93,6 +96,7 @@ class CaptureService:Service() {
                         notifyStatus("Private Flow is listening", "Recording on the phone microphone while $name connects. Your first words are kept.")
                     }
                 },
+                onPcm = live::append,
                 onReady = { pref, first ->
                     recorded = !first
                     headsetSounds(pref)?.ready()
@@ -101,6 +105,7 @@ class CaptureService:Service() {
             )
             // All recorder/communication leases are closed before any network request.
             recording = false
+            val done = SystemClock.elapsedRealtime()
             if(!cancelled) {
                 require(data.size>=3200) { "Recording too short — try again" }
                 notifyStatus("Transcribing on your computer", "Recording stopped. Waiting for your private transcript.")
@@ -110,7 +115,9 @@ class CaptureService:Service() {
                 if(!cancelled) {
                     MicrophoneInputs.report(InputCaptureStatus("transcribing", lastActual))
                     val removeFillers=getSharedPreferences("transcript",MODE_PRIVATE).getBoolean("remove_fillers",true)
-                    val text=TranscriptCleanup.clean(Bridge.transcribe(this,computer,header.array()+data),removeFillers)
+                    val text=TranscriptCleanup.clean(live.finish(data.size, { cancelled }) { Bridge.transcribe(this,computer,header.array()+data) },removeFillers)
+                    // Durations only.
+                    android.util.Log.i("PrivateFlowCapture", "Transcript ${SystemClock.elapsedRealtime()-done} ms after Done for ${data.size/32} ms of audio")
                     if(!cancelled)FlowAccessibilityService.instance?.captured(text,generation)
                 }
                 MicrophoneInputs.report(InputCaptureStatus("finished", lastActual))
@@ -121,6 +128,7 @@ class CaptureService:Service() {
             MicrophoneInputs.report(InputCaptureStatus("failed", lastActual, e.message?:"Dictation failed"))
             if(!cancelled)FlowAccessibilityService.instance?.failed(e.message?:"Dictation failed",generation)
         } finally {
+            upload?.abort()
             recording=false
             if(cancelled)MicrophoneInputs.report(InputCaptureStatus("cancelled"))
             Handler(Looper.getMainLooper()).post { stopForeground(STOP_FOREGROUND_REMOVE);stopSelf() }

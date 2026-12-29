@@ -62,8 +62,8 @@ android {
         applicationId = "dev.privateflow"
         minSdk = 33
         targetSdk = 35
-        versionCode = 17
-        versionName = "0.11.2"
+        versionCode = 18
+        versionName = "0.12.0"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     sourceSets.named("main") {

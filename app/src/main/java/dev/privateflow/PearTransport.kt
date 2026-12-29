@@ -44,12 +44,13 @@ object PearTransport {
         return json
     }
 
-    internal class Stream(private val context: Context, private val computer: Connection) : AudioStream {
+    internal class Stream(private val context: Context, private val computer: Connection, private val opus: Boolean,
+                          private val text: (String) -> String) : AudioStream {
         private val job = kotlinx.coroutines.Job()
         override fun send(next: () -> ByteArray?): String {
             require(deviceToken.matches(computer.token))
-            val header = key(computer.endpoint) + 4 + computer.token.encodeToByteArray()
-            return JSONObject(response(PearWorker.exchange(context, header, next, job))).getString("text")
+            val header = key(computer.endpoint) + (if (opus) 5 else 4) + computer.token.encodeToByteArray()
+            return EncodedAudio.use(opus, next) { chunk -> text(response(PearWorker.exchange(context, header, chunk, job))) }
         }
         override fun cancel() = job.cancel()
     }

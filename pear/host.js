@@ -49,7 +49,7 @@ function allowed (key) {
 
 // `pump(write)` sends a recording that is still being made. If it fails, the bridge sees an
 // unterminated upload and discards it.
-async function forward ({ path, secret, body }, pump) {
+async function forward ({ path, secret, body, opus }, pump) {
   const socket = net.createConnection(Number(port), '127.0.0.1')
   let deadline
   const limit = () => { deadline = setTimeout(() => socket.destroy(), 118000) }
@@ -65,7 +65,10 @@ async function forward ({ path, secret, body }, pump) {
       headers.push('Content-Type: ' + (path === '/pair' ? 'application/json' : 'audio/wav'))
       headers.push('Content-Length: ' + body.length)
     }
-    if (pump) headers.push('Transfer-Encoding: chunked')
+    if (pump) {
+      headers.push('Content-Type: ' + (opus ? 'audio/x-private-flow-opus' : 'application/octet-stream'))
+      headers.push('Transfer-Encoding: chunked')
+    }
     socket.write(Buffer.from(headers.join('\r\n') + '\r\n\r\n'))
     if (body) socket.write(body)
     if (pump) {

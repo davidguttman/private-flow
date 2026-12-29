@@ -14,13 +14,24 @@ use voxtype::Config;
 type WorkerResult<T> = Result<T, Box<dyn std::error::Error>>;
 type ConfigDigest = [u8; 32];
 
-fn read_request(input: &mut impl Read) -> WorkerResult<(ConfigDigest, Vec<f32>)> {
+/// Set on the length to ask only whether the audio contains speech: "1" (or unsure) or "0".
+const SPEECH_CHECK: u32 = 1 << 31;
+
+struct Request {
+    digest: ConfigDigest,
+    samples: Vec<f32>,
+    speech_check: bool,
+}
+
+fn read_request(input: &mut impl Read) -> WorkerResult<Request> {
     let mut digest = [0; 32];
     let mut length = [0; 4];
     input.read_exact(&mut digest)?;
     input.read_exact(&mut length)?;
     // Match the bridge's 100 ms to 5 minute mono 16 kHz PCM16 limit.
-    let length = u32::from_le_bytes(length) as usize;
+    let length = u32::from_le_bytes(length);
+    let speech_check = length & SPEECH_CHECK != 0;
+    let length = (length & !SPEECH_CHECK) as usize;
     if !(3_200..=9_600_000).contains(&length) || !length.is_multiple_of(2) {
         return Err("invalid PCM length".into());
     }
@@ -30,7 +41,11 @@ fn read_request(input: &mut impl Read) -> WorkerResult<(ConfigDigest, Vec<f32>)>
         .chunks_exact(2)
         .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.)
         .collect();
-    Ok((digest, samples))
+    Ok(Request {
+        digest,
+        samples,
+        speech_check,
+    })
 }
 
 fn write_response(output: &mut impl Write, text: &str) -> WorkerResult<()> {
@@ -63,9 +78,25 @@ struct Engine {
     digest: ConfigDigest,
     model: Box<dyn Transcriber>,
     vad: Option<Box<dyn VoiceActivityDetector>>,
+    /// Same detector, tuned to err on the side of hearing something.
+    keen_vad: Option<Box<dyn VoiceActivityDetector>>,
+}
+
+fn keen(config: &Config) -> Config {
+    let mut config = config.clone();
+    config.vad.threshold = config.vad.threshold.min(0.2);
+    config.vad.min_speech_duration_ms = config.vad.min_speech_duration_ms.min(30);
+    config
 }
 
 impl Engine {
+    fn may_contain_speech(&self, samples: &[f32]) -> WorkerResult<bool> {
+        Ok(match &self.keen_vad {
+            Some(vad) => vad.detect(samples)?.has_speech,
+            None => true,
+        })
+    }
+
     fn transcribe(&self, samples: &[f32]) -> WorkerResult<String> {
         if let Some(vad) = &self.vad {
             if !vad.detect(samples)?.has_speech {
@@ -80,7 +111,11 @@ fn handle(mut stream: UnixStream, path: &Path, cache: &mut Option<Engine>) -> Wo
     let timeout = Some(Duration::from_secs(10));
     stream.set_read_timeout(timeout)?;
     stream.set_write_timeout(timeout)?;
-    let (digest, samples) = read_request(&mut stream)?;
+    let Request {
+        digest,
+        samples,
+        speech_check,
+    } = read_request(&mut stream)?;
     let source = std::fs::read_to_string(path)?;
     let config = validated_config(&source, &digest)?;
     if cache.as_ref().is_some_and(|engine| engine.digest != digest) {
@@ -92,9 +127,14 @@ fn handle(mut stream: UnixStream, path: &Path, cache: &mut Option<Engine>) -> Wo
         None => cache.insert(Engine {
             digest,
             vad: create_vad(&config)?,
+            keen_vad: create_vad(&keen(&config))?,
             model: Box::new(WhisperTranscriber::new(&config.whisper)?),
         }),
     };
+    if speech_check {
+        let heard = engine.may_contain_speech(&samples)?;
+        return write_response(&mut stream, if heard { "1" } else { "0" });
+    }
     let text = engine.transcribe(&samples)?;
     write_response(&mut stream, &text)
 }
@@ -138,7 +178,12 @@ mod tests {
     #[test]
     fn reads_digest_and_signed_little_endian_pcm() {
         let bytes = request(&[0x00, 0x80, 0x00, 0x40].repeat(800));
-        let (digest, samples) = read_request(&mut bytes.as_slice()).unwrap();
+        let Request {
+            digest,
+            samples,
+            speech_check,
+        } = read_request(&mut bytes.as_slice()).unwrap();
+        assert!(!speech_check);
         assert_eq!(digest, Sha256::digest(CONFIG)[..]);
         assert_eq!(samples.len(), 1600);
         assert_eq!(samples[..2], [-1., 0.5]);
@@ -202,6 +247,7 @@ mod tests {
             digest: Sha256::digest(CONFIG).into(),
             model: Box::new(FakeModel),
             vad: None,
+            keen_vad: None,
         });
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/voxtype.toml");
         for valid in [true, false, true] {
@@ -231,9 +277,23 @@ mod tests {
         let engine = Engine {
             digest,
             vad: voxtype::vad::create_vad(&settings).unwrap(),
+            keen_vad: voxtype::vad::create_vad(&keen(&settings)).unwrap(),
             model: Box::new(FakeModel),
         };
         assert_eq!(engine.transcribe(&[0.; 1600]).unwrap(), "");
         assert_eq!(engine.transcribe(&[0.3; 1600]).unwrap(), "speech");
+        assert!(!engine.may_contain_speech(&[0.; 16000]).unwrap());
+        assert!(engine.may_contain_speech(&[0.3; 16000]).unwrap());
+        let mut unsure = engine;
+        unsure.keen_vad = None;
+        assert!(unsure.may_contain_speech(&[0.; 16000]).unwrap());
+    }
+
+    #[test]
+    fn speech_check_is_a_flag_not_a_length() {
+        let mut bytes = request(&[0; 3200]);
+        bytes[35] |= 0x80;
+        let request = read_request(&mut bytes.as_slice()).unwrap();
+        assert!(request.speech_check && request.samples.len() == 1600);
     }
 }

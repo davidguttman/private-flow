@@ -52,7 +52,7 @@ class PauseCleanupTests(unittest.TestCase):
                 output='Loading audio file: fixture.wav\nAudio format: 16000 Hz\nProcessing 3200 samples...\n\n'+RAW+'\n'
                 with patch('server.subprocess.run',return_value=types.SimpleNamespace(returncode=0,stdout=output)):
                     req=urllib.request.Request(base+'/transcribe',data=audio.getvalue(),headers={'Authorization':'Bearer '+token,'Content-Type':'audio/wav'})
-                    with urllib.request.urlopen(req) as response:self.assertEqual(json.load(response),{'text':CLEAN})
+                    with urllib.request.urlopen(req) as response:self.assertEqual(json.load(response)['text'],CLEAN)
             finally:server.shutdown();server.server_close();worker.join()
 
 if __name__=='__main__':unittest.main()

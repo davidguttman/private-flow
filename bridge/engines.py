@@ -102,7 +102,14 @@ def _remaining(deadline):
         raise subprocess.TimeoutExpired('voxtype', 110)
     return seconds
 
-def _worker_transcript(wav_path, config_source, settings, deadline):
+def read_pcm(wav_path):
+    # The HTTP handler has already validated the format and duration.
+    with wave.open(str(wav_path), 'rb') as audio:
+        return audio.readframes(audio.getnframes())
+
+SPEECH_CHECK = 0x80000000  # flag on the length: only report whether this audio contains any speech
+
+def _worker_request(pcm, config_source, settings, deadline, flags=0):
     """Return text (including silence), or None to use the local CLI instead."""
     path = os.environ.get('PRIVATE_FLOW_VOXTYPE_SOCKET', '')
     whisper = settings.get('whisper', {})
@@ -121,12 +128,9 @@ def _worker_transcript(wav_path, config_source, settings, deadline):
             credentials = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
             if struct.unpack('iII', credentials)[1] != os.geteuid():
                 return None
-            # The HTTP handler has already validated the format and duration.
-            with wave.open(str(wav_path), 'rb') as audio:
-                pcm = audio.readframes(audio.getnframes())
             digest = hashlib.sha256(config_source.encode('utf-8')).digest()
             conn.settimeout(_remaining(deadline))
-            conn.sendall(digest + struct.pack('<I', len(pcm)) + pcm)
+            conn.sendall(digest + struct.pack('<I', len(pcm) | flags) + pcm)
             reply = bytearray()
             while len(reply) <= 7 + 1024 * 1024:
                 conn.settimeout(_remaining(deadline))
@@ -158,14 +162,38 @@ class VoxtypeEngine:
         return f'{self.name} (settings from {self.config})'
 
     def transcribe(self, wav_path, directory):
-        from voxtype_settings import read_settings, apply_text_settings
+        from voxtype_settings import read_settings
         config_source, settings = read_settings(self.config)
         deadline = time.monotonic() + 110
-        text = _worker_transcript(wav_path, config_source, settings, deadline)
+        text = _worker_request(read_pcm(wav_path), config_source, settings, deadline)
         if text is None:
             text = self._transcribe_cli(wav_path, directory, config_source, deadline)
+        return self._finish(text, settings)
+
+    @staticmethod
+    def _finish(text, settings):
+        from voxtype_settings import apply_text_settings
         text = text.strip()
         return apply_text_settings(text, settings) if text else ''
+
+    def can_transcribe_early(self):
+        """Only with the resident worker. Loading a model for every pause would be slower, not faster."""
+        return bool(os.environ.get('PRIVATE_FLOW_VOXTYPE_SOCKET'))
+
+    def early(self, pcm):
+        """Transcribe a recording in progress, or None if the worker can't. Never uses the CLI."""
+        from voxtype_settings import read_settings
+        config_source, settings = read_settings(self.config)
+        text = _worker_request(pcm, config_source, settings, time.monotonic() + 110)
+        return None if text is None else self._finish(text, settings)
+
+    def hears_speech(self, pcm):
+        """Deliberately sensitive. True when unsure, including with a worker that can't check."""
+        from voxtype_settings import read_settings
+        config_source, settings = read_settings(self.config)
+        # Speech detection needs a little context; silence before the tail is harmless.
+        pcm = bytes(max(0, 16000 - len(pcm))) + pcm
+        return _worker_request(pcm, config_source, settings, time.monotonic() + 30, SPEECH_CHECK) != '0'
 
     def _transcribe_cli(self, wav_path, directory, config_source, deadline):
         # Snapshot the existing settings for this request, not a second profile. This also

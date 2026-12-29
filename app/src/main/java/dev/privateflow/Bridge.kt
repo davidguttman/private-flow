@@ -58,19 +58,30 @@ object Bridge {
         return c.inputStream.bufferedReader().use { it.readText() }
     }
     internal fun health(context: Context, computer: Connection) {
-        request(context, computer.endpoint, "/health", null, computer.token)
+        learn(context, computer, JSONObject(request(context, computer.endpoint, "/health", null, computer.token)))
     }
 
     internal fun transcribe(context: Context, computer: Connection, wav: ByteArray): String =
-        JSONObject(request(context, computer.endpoint, "/transcribe", wav, computer.token)).getString("text")
+        learn(context, computer, JSONObject(request(context, computer.endpoint, "/transcribe", wav, computer.token))).getString("text")
+
+    // Whether each computer can decode compressed audio, from its last answer. Unknown or older: send PCM.
+    private fun formats(context: Context) = context.getSharedPreferences("audio_formats", Context.MODE_PRIVATE)
+    private fun learn(context: Context, computer: Connection, reply: JSONObject): JSONObject {
+        val opus = reply.optBoolean("opus")
+        val known = formats(context)
+        if (known.getBoolean(computer.endpoint, false) != opus) known.edit().putBoolean(computer.endpoint, opus).apply()
+        return reply
+    }
 
     /** Connects now and sends the recording as it is made. */
     internal fun stream(context: Context, computer: Connection): StreamingUpload {
         validateEndpoint(computer.endpoint)
-        return StreamingUpload(if (computer.direct) PearTransport.Stream(context, computer) else HttpStream(computer))
+        val opus = formats(context).getBoolean(computer.endpoint, false)
+        val learn = { reply: String -> learn(context, computer, JSONObject(reply)).getString("text") }
+        return StreamingUpload(if (computer.direct) PearTransport.Stream(context, computer, opus, learn) else HttpStream(computer, opus, learn))
     }
 
-    private class HttpStream(private val computer: Connection) : AudioStream {
+    private class HttpStream(private val computer: Connection, private val opus: Boolean, private val text: (String) -> String) : AudioStream {
         @Volatile private var connection: HttpURLConnection? = null
         override fun send(next: () -> ByteArray?): String {
             val c = URL(computer.endpoint + "/transcribe-stream").openConnection() as HttpURLConnection
@@ -79,11 +90,13 @@ object Bridge {
                 c.connectTimeout = 10000; c.readTimeout = 120000; c.instanceFollowRedirects = false
                 c.requestMethod = "POST"; c.doOutput = true; c.setChunkedStreamingMode(4096)
                 c.setRequestProperty("Authorization", "Bearer ${computer.token}")
-                c.setRequestProperty("Content-Type", "application/octet-stream")
+                c.setRequestProperty("Content-Type", if (opus) "audio/x-private-flow-opus" else "application/octet-stream")
                 val out = c.outputStream
-                while (true) { out.write(next() ?: break); out.flush() }
+                EncodedAudio.use(opus, next) { chunk ->
+                    while (true) { out.write(chunk() ?: break); out.flush() }
+                }
                 out.close() // Marks the recording complete. Never reached (so never sent) when cancelled.
-                return JSONObject(response(c)).getString("text")
+                return text(response(c))
             } finally { c.disconnect() }
         }
         override fun cancel() { connection?.disconnect() }

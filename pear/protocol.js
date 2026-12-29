@@ -34,7 +34,10 @@ function parse (data) {
   if (/^[a-zA-Z0-9_-]{43}$/.test(token)) {
     if (data[0] === 2 && data.length === 44) return { path: '/health', secret: token }
     // Audio follows in further frames while the user talks; an empty frame completes the recording.
-    if (data[0] === 4 && data.length === 44) return { path: '/transcribe-stream', secret: token, stream: true }
+    // 4 = PCM, 5 = Opus packets, each with a 16-bit length.
+    if ((data[0] === 4 || data[0] === 5) && data.length === 44) {
+      return { path: '/transcribe-stream', secret: token, stream: true, opus: data[0] === 5 }
+    }
     if (data[0] === 3 && data.length > 44 && data.length <= MAX_REQUEST) {
       return { path: '/transcribe', secret: token, body: data.subarray(44) }
     }

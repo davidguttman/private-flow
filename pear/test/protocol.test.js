@@ -21,7 +21,7 @@ test('only the three bounded bridge operations, no headers or addresses from a p
   assert.equal(parse(Buffer.from('\x01' + code)).path, '/pair')
   assert.equal(parse(Buffer.from('\x02' + token)).path, '/health')
   assert.equal(parse(Buffer.from('\x03' + token + 'WAV')).body.toString(), 'WAV')
-  for (const invalid of ['\x01ffff','\x02' + token + 'x', '\x02' + 'a'.repeat(41) + '\r\n', '\x03' + token, '\x05' + token]) {
+  for (const invalid of ['\x01ffff','\x02' + token + 'x', '\x02' + 'a'.repeat(41) + '\r\n', '\x03' + token, '\x06' + token]) {
     assert.throws(() => parse(Buffer.from(invalid)))
   }
   assert.throws(() => parse(Buffer.alloc(MAX_REQUEST + 1)))
@@ -45,6 +45,8 @@ test('framing handles split reads and bounds memory before accepting a body', as
 test('stream requests carry only a token; consecutive frames survive any split', async () => {
   const request = parse(Buffer.from('\x04' + token))
   assert.deepEqual([request.path, request.secret, request.stream], ['/transcribe-stream', token, true])
+  assert.equal(request.opus, false)
+  assert.equal(parse(Buffer.from('\x05' + token)).opus, true)
   assert.throws(() => parse(Buffer.from('\x04' + token + 'x')))
   const bytes = Buffer.concat([frame(Buffer.from('abc')), frame(Buffer.from('de')), Buffer.alloc(4)])
   for (const size of [1, 3, 5, 100]) {

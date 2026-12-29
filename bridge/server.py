@@ -21,6 +21,7 @@ import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from voxtype_settings import SettingsError
 from engines import EngineError, make_engine
+from live import LiveRecording, opus_library
 
 MAX_PCM = 16000 * 2 * 300
 MAX_AUDIO = MAX_PCM + 4096
@@ -182,32 +183,33 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError('Incomplete upload')
         return result
 
-    def chunked_body(self, limit):
+    def chunked_body(self, limit, feed):
         """A chunked upload sent while the user is still talking. Only the final empty chunk makes it
         a recording: a cancelled or dropped one ends early and is discarded."""
         if self.headers.get('Transfer-Encoding', '').strip().lower() != 'chunked':
             raise ValueError('Send a chunked recording')
-        body = bytearray()
+        total = 0
         while True:
             line = self.rfile.readline(20)
             if not re.fullmatch(rb'[0-9a-fA-F]{1,8}\r?\n', line):
                 raise ValueError('Incomplete upload')
             size = int(line, 16)
-            if size > limit - len(body):
+            if size > limit - total:
                 raise ValueError('Invalid or oversized upload')
             chunk = self.rfile.read(size)
             if len(chunk) != size or self.rfile.readline(3) not in (b'\r\n', b'\n'):
                 raise ValueError('Incomplete upload')
             if not size:
-                return bytes(body)
-            body += chunk
+                return
+            total += size
+            feed(chunk)
 
     def do_GET(self):
         if self.path != '/health':
             return self.reply(404, {'error': 'Not found'})
         if not self.authorized():
             return self.reply(401, {'error': 'Pair this device first'})
-        self.reply(200, {'status': 'ok', 'engine': self.server.engine.name, 'processing': 'local'})
+        self.reply(200, {'status': 'ok', 'engine': self.server.engine.name, 'processing': 'local', 'opus': bool(opus_library())})
 
     def do_POST(self):
         if self.path == '/pair':
@@ -248,23 +250,34 @@ class Handler(BaseHTTPRequestHandler):
 
     def transcribe_stream(self):
         started = time.monotonic()
+        recording = None
         try:
-            pcm = self.chunked_body(MAX_PCM)
+            opus = self.headers.get('Content-Type', '') == 'audio/x-private-flow-opus'
+            recording = LiveRecording(self.server.engine, opus, MAX_PCM)
+            self.chunked_body(MAX_PCM, recording.feed)
+            pcm = recording.finish()
             seconds = len(pcm) / 32000
             if len(pcm) % 2 or seconds < 0.1:
                 raise ValueError('Recording must be between 0.1 seconds and 5 minutes')
         except (OSError, ValueError) as error:  # includes the idle timeout and a phone that hung up
+            if recording:
+                recording.discard()
             return self.reply(400, {'error': str(error) if isinstance(error, ValueError) else 'Incomplete upload'})
         received = time.monotonic() - started
         # Wait for the whole recording before taking the engine: talking must not block another phone.
         if not self.server.transcription.acquire(blocking=False):
             return self.reply(429, {'error': 'Computer is transcribing another recording. Try again.'})
+        sent = f"streamed={received:.2f}s codec={'opus' if opus else 'pcm'}"
         try:
+            waiting = time.monotonic()
+            text = recording.early_text()
+            if text is not None:
+                return self.transcript(text, seconds, f'{sent} early', time.monotonic() - waiting)
             wav = io.BytesIO()
             with wave.open(wav, 'wb') as audio:
                 audio.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
                 audio.writeframes(pcm)
-            self.transcribe(wav.getvalue(), seconds, f'streamed={received:.2f}s')
+            self.transcribe(wav.getvalue(), seconds, sent, waiting)
         except (SettingsError, EngineError) as error:
             self.reply(503, {'error': str(error)})
         except subprocess.TimeoutExpired:
@@ -274,18 +287,21 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             self.server.transcription.release()
 
-    def transcribe(self, wav, seconds, received):
-        started = time.monotonic()
+    def transcribe(self, wav, seconds, received, started=None):
+        started = started or time.monotonic()
         # Private RAM-backed scratch file, removed on every exit path.
         scratch = '/dev/shm' if Path('/dev/shm').is_dir() else None
         with tempfile.TemporaryDirectory(prefix='private-flow-', dir=scratch) as directory:
             source = Path(directory) / 'audio.wav'
             source.write_bytes(wav)
             os.chmod(source, 0o600)
-            text = clean_pause_ellipses(self.server.engine.transcribe(source, directory).strip())
+            text = self.server.engine.transcribe(source, directory)
+        self.transcript(text, seconds, received, time.monotonic() - started)
+
+    def transcript(self, text, seconds, received, took):
         # Durations only: never text, audio, addresses or device identity.
-        print(f'Timing: audio={seconds:.1f}s {received} transcribe={time.monotonic() - started:.2f}s', flush=True)
-        self.reply(200, {'text': text})
+        print(f'Timing: audio={seconds:.1f}s {received} transcribe={took:.2f}s', flush=True)
+        self.reply(200, {'text': clean_pause_ellipses(text.strip()), 'opus': bool(opus_library())})
 
     def pair(self):
         try:

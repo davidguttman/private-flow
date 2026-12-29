@@ -22,7 +22,7 @@ function finish (data) {
 Bare.on('uncaughtException', () => finish())
 Bare.on('unhandledRejection', () => finish())
 ipc.on('error', () => Bare.exit(1))
-// [length=76][desktop key 32][op 4][token 43], then [length][PCM]... and an empty frame.
+// [length=76][desktop key 32][op 4 or 5][token 43], then [length][audio]... and an empty frame.
 const STREAM = 80
 function startStream (head) {
   let waiting = [head.subarray(STREAM)]
@@ -43,7 +43,7 @@ ipc.on('data', chunk => {
   if (size <= 16 * 1024 * 1024 + 4) chunks.push(chunk)
   if (before < STREAM && size >= STREAM) {
     const head = Buffer.concat(chunks)
-    if (head.readUInt32BE() === STREAM - 4 && head[36] === 4) {
+    if (head.readUInt32BE() === STREAM - 4 && (head[36] === 4 || head[36] === 5)) {
       chunks.length = 0
       try { startStream(head) } catch { finish() }
     }

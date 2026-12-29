@@ -16,7 +16,7 @@ async function call (verb, secret, data = Buffer.alloc(0)) {
 async function main () {
   const { token } = await call(1, code)
   const result = await call(2, token)
-  if (result.processing !== 'local') throw new Error('Unexpected engine')
+  if (typeof result.opus !== 'boolean' || result.processing !== 'local') throw new Error('Unexpected engine')
   const speech = await call(3, token, fs.readFileSync(wav))
   if (!speech.text.trim()) throw new Error('No transcript')
   // The same recording, sent in pieces as if it were still being spoken.

@@ -1,3 +1,4 @@
+import array
 import contextlib
 import io
 import json
@@ -7,6 +8,7 @@ import threading
 import time
 import unittest
 import wave
+from live import FRAME, LiveRecording, OpusStream, opus_library
 from server import BridgeServer
 
 class FakeEngine:
@@ -18,6 +20,77 @@ class FakeEngine:
             assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (1, 2, 16000)
             self.heard.append(audio.readframes(audio.getnframes()))
         return 'secret words'
+
+class EarlyEngine(FakeEngine):
+    # Hears speech wherever samples are loud, and records what it was asked.
+    def __init__(self):
+        super().__init__(); self.partial = []; self.release = threading.Event(); self.release.set(); self.result = 'early words'
+    def can_transcribe_early(self): return True
+    def early(self, pcm):
+        self.partial.append(len(pcm)); self.release.wait(5); return self.result
+    def hears_speech(self, pcm): return any(abs(s) > 300 for s in array.array('h', pcm))
+
+def tone(seconds, level): return array.array('h', [level if i % 2 else -level for i in range(int(seconds * 16000))]).tobytes()
+
+class EarlyTranscriptTests(unittest.TestCase):
+    def record(self, *parts, engine=None):
+        self.engine = engine or EarlyEngine(); live = LiveRecording(self.engine)
+        for part in parts:
+            for i in range(0, len(part), 4096): live.feed(part[i:i+4096]); time.sleep(.001)
+        return live
+
+    def test_used_only_when_nothing_follows_the_pause(self):
+        speech, pause = tone(1, 4000), tone(.5, 10)
+        self.assertEqual(self.record(speech, pause).early_text(), 'early words')
+        self.assertEqual(len(self.engine.partial), 1)
+        self.assertIsNone(self.record(speech, pause, tone(.4, 4000)).early_text())
+        self.assertIsNone(self.record(speech).early_text())
+        self.assertIsNone(self.record(tone(3, 10)).early_text(), 'silence alone is never transcribed early')
+        # Too brief for the loudness check, but the speech detector hears it.
+        self.assertIsNone(self.record(speech, pause, tone(.05, 4000), pause).early_text())
+
+    def test_a_later_pause_covers_the_whole_recording(self):
+        live = self.record(tone(1, 4000), tone(.5, 10), tone(1, 4000), tone(.5, 10))
+        self.assertEqual(live.early_text(), 'early words')
+        self.assertEqual(len(self.engine.partial), 2); self.assertGreater(self.engine.partial[1], 32000 * 2.5)
+
+    def test_waits_for_an_attempt_in_flight_and_distrusts_failure(self):
+        engine = EarlyEngine(); engine.release.clear()
+        live = self.record(tone(1, 4000), tone(.5, 10), engine=engine)
+        threading.Timer(.1, engine.release.set).start()
+        self.assertEqual(live.early_text(), 'early words')
+        for result in (None, ''):
+            engine = EarlyEngine(); engine.result = result
+            self.assertEqual(self.record(tone(1, 4000), tone(.5, 10), engine=engine).early_text(), result)
+        engine = EarlyEngine(); engine.hears_speech = lambda pcm: 1 / 0
+        self.assertIsNone(self.record(tone(1, 4000), tone(.5, 10), engine=engine).early_text())
+
+    def test_engines_without_a_resident_model_never_transcribe_early(self):
+        engine = EarlyEngine(); engine.can_transcribe_early = lambda: False
+        self.assertIsNone(self.record(tone(1, 4000), tone(.5, 10), engine=engine).early_text())
+        self.assertEqual(engine.partial, [])
+        self.assertIsNone(self.record(tone(1, 4000), tone(.5, 10), engine=FakeEngine()).early_text())
+
+@unittest.skipUnless(opus_library(), 'libopus not installed')
+class OpusTests(unittest.TestCase):
+    # 20 ms of digital silence, a valid mono SILK packet.
+    PACKET = b'\x00\x03\x48\x0b\xe4'
+
+    def test_packets_survive_any_split_and_garbage_is_rejected(self):
+        for size in (1, 2, 7, 100):
+            stream, pcm = OpusStream(), b''
+            data = self.PACKET * 5
+            for i in range(0, len(data), size): pcm += stream.feed(data[i:i+size])
+            stream.finish(); self.assertEqual(len(pcm), 5 * 640)
+        for bad in (b'\x00\x00', b'\xff\xff'):
+            with self.assertRaises(ValueError): OpusStream().feed(bad)
+        stream = OpusStream(); stream.feed(self.PACKET[:3])
+        with self.assertRaises(ValueError): stream.finish()
+
+    def test_decoded_length_is_limited(self):
+        live = LiveRecording(FakeEngine(), opus=True, limit=6400)
+        live.feed(self.PACKET * 10)
+        with self.assertRaises(ValueError): live.feed(self.PACKET)
 
 class StreamTests(unittest.TestCase):
     def setUp(self):
@@ -52,9 +125,9 @@ class StreamTests(unittest.TestCase):
             conn.sendall(self.chunk(audio[i:i+1000])); time.sleep(.005)
         self.assertEqual(self.engine.heard, [])
         conn.sendall(b'0\r\n\r\n')
-        self.assertEqual(self.response(conn), (200, {'text': 'secret words'}))
+        self.assertEqual(self.response(conn), (200, {'text': 'secret words', 'opus': bool(opus_library())}))
         self.assertEqual(self.engine.heard, [audio])
-        self.assertRegex(self.output.getvalue(), r'Timing: audio=0\.3s streamed=\d+\.\d\ds transcribe=\d+\.\d\ds\n')
+        self.assertRegex(self.output.getvalue(), r'Timing: audio=0\.3s streamed=\d+\.\d\ds codec=pcm transcribe=\d+\.\d\ds\n')
         self.assertNotIn('secret', self.output.getvalue())
 
     def test_cancelled_recording_is_discarded(self):

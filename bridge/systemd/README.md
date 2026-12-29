@@ -91,6 +91,15 @@ for _ in range(2):
 PY
 ```
 
+## Early transcripts
+
+With this worker and `[vad]` enabled, the bridge transcribes a live recording each time the
+speaker pauses. On Done it asks the worker whether the audio after that pause contains any
+speech, using a more sensitive version of your VAD settings. Only a clear "no" uses the early
+transcript. Anything else, including VAD being off, transcribes the complete recording. The
+neural `whisper` VAD backend is recommended. Rebuild and reinstall the worker when updating:
+an older worker can't answer the question, so it does the early work without any benefit.
+
 ## Privacy, fallback, and rollback
 
 The socket is per user, not TCP. Each request sends the validated config's
